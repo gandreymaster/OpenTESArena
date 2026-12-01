@@ -96,6 +96,14 @@ ENDIF ()
 ADD_COMPILE_DEFINITIONS(JPH_NO_FORCE_INLINE) # Fix __forceinline compile error in LTO builds.
 ADD_COMPILE_DEFINITIONS(JPH_DEBUG_RENDERER) # Enable Jolt Physics debug rendering in all builds.
 
+# Quick start on the main menu (test Mage, teleport to MIF/city/dungeon).
+option(OTESA_ENABLE_QUICK_START "Show main menu quick-start / test location controls" ON)
+if(OTESA_ENABLE_QUICK_START)
+    add_compile_definitions(OTESA_ENABLE_QUICK_START=1)
+else()
+    add_compile_definitions(OTESA_ENABLE_QUICK_START=0)
+endif()
+
 # Include Jolt
 FetchContent_Declare(
     JoltPhysics

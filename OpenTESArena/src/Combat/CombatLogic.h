@@ -47,12 +47,16 @@ namespace CombatLogic
 	
 	EntityDefID getVfxEntityDefID(VfxEntityAnimationType vfxType, int index);
 
-	EntityInitInfo getBowProjectileEntityInitInfo(WorldDouble3 position, Double3 direction);
+	EntityInitInfo getBowProjectileEntityInitInfo(WorldDouble3 position, Double3 direction, int bowDamage = 0, int bowMaterialIndex = -1, bool bowIsMagic = false, bool bowIsArtifact = false);
 	EntityInitInfo getPhysicalHitVfxEntityInitInfo(const EntityDefinition &hitEntityDef, WorldDouble3 position);
-	EntityInitInfo getSpellProjectileEntityInitInfo(int spellIndex, WorldDouble3 position, Double3 direction);
-	EntityInitInfo getSpellExplosionEntityInitInfo(int spellIndex, WorldDouble3 position);
+	// spellIndex is the SPELLSG entry stored on the projectile. visualIndex selects one of SPELL_PROJECTILE_TYPE_COUNT animations.
+	EntityInitInfo getSpellProjectileEntityInitInfo(int spellIndex, int visualIndex, WorldDouble3 position, Double3 direction);
+	EntityInitInfo getSpellExplosionEntityInitInfo(int visualIndex, WorldDouble3 position);
 
 	void onVoxelHitByPlayer(WorldInt3 hitWorldVoxel, CombatResultSourceType sourceType, Game &game);
-	void onEntityHitByPlayer(EntityInstanceID hitEntityInstID, CombatResultSourceType sourceType, EntityInstanceID sourceEntityInstID, Game &game);
+	// damageOverride >= 0 replaces the computed damage. spellIndexOverride >= 0 is the SPELLSG entry when the hit has no projectile.
+	void onEntityHitByPlayer(EntityInstanceID hitEntityInstID, CombatResultSourceType sourceType, EntityInstanceID sourceEntityInstID, Game &game, int damageOverride = -1, int spellIndexOverride = -1);
+	void onEntityKilled(Game &game, EntityInstanceID entityInstID);
 	void onPlayerHitByEntity(EntityInstanceID sourceEntityInstID, Game &game);
+	void onPlayerHitBySpellProjectile(EntityInstanceID casterEntityInstID, EntityInstanceID projectileEntityInstID, Game &game);
 }

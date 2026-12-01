@@ -622,8 +622,8 @@ void InputManager::setRelativeMouseMode(bool active)
 }
 
 void InputManager::handleHeldInputs(Game &game, Span<const InputActionMap*> activeMaps,
-	Span<const InputActionListenerEntry*> enabledInputActionListeners, 
-	Span<const MouseButtonHeldListenerEntry*> enabledMouseButtonHeldListeners,
+	Span<const InputActionListenerEntry> enabledInputActionListeners, 
+	Span<const MouseButtonHeldListenerEntry> enabledMouseButtonHeldListeners,
 	uint32_t mouseState, Int2 mousePosition, double dt)
 {
 	auto handleHeldMouseButton = [this, &game, enabledMouseButtonHeldListeners, mouseState, &mousePosition, dt](MouseButtonType buttonType)
@@ -632,9 +632,9 @@ void InputManager::handleHeldInputs(Game &game, Span<const InputActionMap*> acti
 		const bool isButtonHeld = (mouseState & SDL_BUTTON(sdlMouseButton)) != 0;
 		if (isButtonHeld)
 		{
-			for (const MouseButtonHeldListenerEntry *entry : enabledMouseButtonHeldListeners)
+			for (const MouseButtonHeldListenerEntry &entry : enabledMouseButtonHeldListeners)
 			{
-				entry->callback(game, buttonType, mousePosition, dt);
+				entry.callback(game, buttonType, mousePosition, dt);
 			}
 		}
 	};
@@ -667,12 +667,12 @@ void InputManager::handleHeldInputs(Game &game, Span<const InputActionMap*> acti
 						const bool isKeyHeld = (keyboardState[scancode] != 0) && (keyDef.keymod == keyboardMod);
 						if (isKeyHeld)
 						{
-							for (const InputActionListenerEntry *entry : enabledInputActionListeners)
+							for (const InputActionListenerEntry &entry : enabledInputActionListeners)
 							{
-								if (entry->actionName == def.name)
+								if (entry.actionName == def.name)
 								{
 									InputActionCallbackValues values(game, false, true, false);
-									entry->callback(values);
+									entry.callback(values);
 								}
 							}
 						}
@@ -698,103 +698,59 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 		this->secondsSincePreviousCombatMousePosition = std::fmod(this->secondsSincePreviousCombatMousePosition, targetSecondsSincePreviousMousePosition);
 	}
 
-	// Cache active maps and listeners before looping over them since callbacks can change which ones are active.
-	std::vector<const InputActionMap*> activeMaps;
-	for (const InputActionMap &map : this->inputActionMaps)
+	auto collectActiveMaps = [this]()
 	{
-		if (map.active)
+		std::vector<const InputActionMap*> maps;
+		for (const InputActionMap &map : this->inputActionMaps)
 		{
-			activeMaps.emplace_back(&map);
+			if (map.active)
+			{
+				maps.emplace_back(&map);
+			}
 		}
-	}
+		return maps;
+	};
 
-	std::vector<const InputActionListenerEntry*> enabledInputActionListeners;
-	for (const InputActionListenerEntry &entry : this->inputActionListeners)
+	auto collectTopMostListeners = [&uiManager](const auto &listeners)
 	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
+		using EntryT = typename std::decay_t<decltype(listeners)>::value_type;
+		std::vector<EntryT> enabled;
+		for (const EntryT &entry : listeners)
 		{
-			enabledInputActionListeners.emplace_back(&entry);
+			if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
+			{
+				enabled.emplace_back(entry);
+			}
 		}
-	}
+		return enabled;
+	};
 
-	std::vector<const MouseButtonChangedListenerEntry*> enabledMouseButtonChangedListeners;
-	for (const MouseButtonChangedListenerEntry &entry : this->mouseButtonChangedListeners)
+	auto collectBroadcastListeners = [](const auto &listeners)
 	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
+		using EntryT = typename std::decay_t<decltype(listeners)>::value_type;
+		std::vector<EntryT> enabled;
+		for (const EntryT &entry : listeners)
 		{
-			enabledMouseButtonChangedListeners.emplace_back(&entry);
+			if (entry.enabled)
+			{
+				enabled.emplace_back(entry);
+			}
 		}
-	}
+		return enabled;
+	};
 
-	std::vector<const MouseButtonHeldListenerEntry*> enabledMouseButtonHeldListeners;
-	for (const MouseButtonHeldListenerEntry &entry : this->mouseButtonHeldListeners)
-	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
-		{
-			enabledMouseButtonHeldListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const MouseScrollChangedListenerEntry*> enabledMouseScrollChangedListeners;
-	for (const MouseScrollChangedListenerEntry &entry : this->mouseScrollChangedListeners)
-	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
-		{
-			enabledMouseScrollChangedListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const MouseMotionListenerEntry*> enabledMouseMotionListeners;
-	for (const MouseMotionListenerEntry &entry : this->mouseMotionListeners)
-	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
-		{
-			enabledMouseMotionListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const ApplicationExitListenerEntry*> enabledApplicationExitListeners;
-	for (const ApplicationExitListenerEntry &entry : this->applicationExitListeners)
-	{
-		if (entry.enabled) // Always broadcast even if context is not top-most.
-		{
-			enabledApplicationExitListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const WindowResizedListenerEntry*> enabledWindowResizedListeners;
-	for (const WindowResizedListenerEntry &entry : this->windowResizedListeners)
-	{
-		if (entry.enabled) // Always broadcast even if context is not top-most.
-		{
-			enabledWindowResizedListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const RenderTargetsResetListenerEntry*> enabledRenderTargetsResetListeners;
-	for (const RenderTargetsResetListenerEntry &entry : this->renderTargetsResetListeners)
-	{
-		if (entry.enabled) // Always broadcast even if context is not top-most.
-		{
-			enabledRenderTargetsResetListeners.emplace_back(&entry);
-		}
-	}
-
-	std::vector<const TextInputListenerEntry*> enabledTextInputListeners;
-	for (const TextInputListenerEntry &entry : this->textInputListeners)
-	{
-		if (entry.enabled && uiManager.isContextTopMostActive(entry.contextName.c_str()))
-		{
-			enabledTextInputListeners.emplace_back(&entry);
-		}
-	}
-
-	// Handle held mouse buttons and keys.
+	// Handle held mouse buttons and keys using value snapshots so callbacks cannot invalidate pointers.
 	const uint32_t mouseState = SDL_GetMouseState(nullptr, nullptr);
 	const Int2 mousePosition = this->getMousePosition();
-	this->handleHeldInputs(game, activeMaps, enabledInputActionListeners, enabledMouseButtonHeldListeners, mouseState, mousePosition, dt);
+	{
+		std::vector<const InputActionMap*> heldActiveMaps = collectActiveMaps();
+		const std::vector<InputActionListenerEntry> heldInputActionListeners = collectTopMostListeners(this->inputActionListeners);
+		const std::vector<MouseButtonHeldListenerEntry> heldMouseButtonListeners = collectTopMostListeners(this->mouseButtonHeldListeners);
+		this->handleHeldInputs(game, heldActiveMaps, heldInputActionListeners, heldMouseButtonListeners, mouseState, mousePosition, dt);
+	}
 
-	// Handle SDL events.
+	// Handle SDL events. Re-snapshot active maps and listeners per event by value so callbacks and context transitions
+	// never dereference invalidated pointers or fire into contexts that were already closed.
 	// @todo: make sure to not fire duplicate callbacks for the same input action if it is registered to multiple
 	// keys/mouse buttons like Skip.
 	SDL_Event e;
@@ -808,6 +764,9 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 			const KeyDefinitionKeymod keymod = GetFilteredSdlKeymod(e.key.keysym.mod);
 			const bool isKeyDown = e.type == SDL_KEYDOWN;
 			const bool isKeyUp = e.type == SDL_KEYUP;
+
+			const std::vector<const InputActionMap*> activeMaps = collectActiveMaps();
+			const std::vector<InputActionListenerEntry> enabledInputActionListeners = collectTopMostListeners(this->inputActionListeners);
 
 			for (const InputActionMap *map : activeMaps)
 			{
@@ -826,12 +785,13 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 							// both must be held, so combinations like Ctrl + Alt + Delete are possible.
 							if ((keyDef.keycode == keycode) && (keyDef.keymod == keymod))
 							{
-								for (const InputActionListenerEntry *entry : enabledInputActionListeners)
+								for (const InputActionListenerEntry &entry : enabledInputActionListeners)
 								{
-									if (entry->actionName == def.name)
+									if (entry.actionName == def.name)
 									{
 										InputActionCallbackValues values(game, isKeyDown, false, isKeyUp);
-										entry->callback(values);
+										const InputActionCallback callback = entry.callback;
+										callback(values);
 									}
 								}
 							}
@@ -849,14 +809,20 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 				const bool isButtonPress = e.type == SDL_MOUSEBUTTONDOWN;
 				const bool isButtonRelease = e.type == SDL_MOUSEBUTTONUP;
 
+				// Snapshot mouse button / action listeners before UI element callbacks so newly-opened popups
+				// do not receive the same click that opened them.
+				const std::vector<const InputActionMap*> activeMaps = collectActiveMaps();
+				const std::vector<MouseButtonChangedListenerEntry> enabledMouseButtonChangedListeners = collectTopMostListeners(this->mouseButtonChangedListeners);
+				const std::vector<InputActionListenerEntry> enabledInputActionListeners = collectTopMostListeners(this->inputActionListeners);
+
 				if (isButtonPress)
 				{
 					// Check for clicked buttons in the UI.
 					// @improvement: if wanting "button click capture", check if button press is in rect, then save it, and if button release is also in that rect, then click.
 					const Int2 classicMousePosition = game.window.nativeToOriginal(mousePosition);
 					const std::vector<UiElementInstanceID> activeButtonInstIDs = uiManager.getTopMostActiveElementsOfType(UiElementType::Button);
-					const std::vector<UiElementInstanceID> activeListBoxInstIDs = uiManager.getTopMostActiveElementsOfType(UiElementType::ListBox);
 
+					bool isButtonCallbackExecuted = false;
 					for (const UiElementInstanceID buttonElementInstID : activeButtonInstIDs)
 					{
 						const Rect buttonRect = uiManager.getTransformGlobalRect(buttonElementInstID);
@@ -864,46 +830,55 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 						const bool isMouseButtonValid = uiManager.isMouseButtonValidForButton(buttonElementInstID, *buttonType);
 						if (isValidMouseSelection && isMouseButtonValid)
 						{
-							const UiButtonCallback &buttonCallback = uiManager.getButtonCallback(buttonElementInstID);
+							const UiButtonCallback buttonCallback = uiManager.getButtonCallback(buttonElementInstID);
 							buttonCallback(*buttonType);
+							isButtonCallbackExecuted = true;
 							break;
 						}
 					}
 
-					bool isListBoxItemCallbackExecuted = false;
-					for (const UiElementInstanceID listBoxElementInstID : activeListBoxInstIDs)
+					// Only check list boxes if no button consumed the click (a button callback may have cleared or changed the context).
+					if (!isButtonCallbackExecuted)
 					{
-						const Rect listBoxRect = uiManager.getTransformGlobalRect(listBoxElementInstID);
-						const bool isMouseWithinListBoxRect = listBoxRect.contains(classicMousePosition);
-						if (!isMouseWithinListBoxRect)
+						const std::vector<UiElementInstanceID> activeListBoxInstIDs = uiManager.getTopMostActiveElementsOfType(UiElementType::ListBox);
+						bool isListBoxItemCallbackExecuted = false;
+						for (const UiElementInstanceID listBoxElementInstID : activeListBoxInstIDs)
 						{
-							continue;
-						}
-
-						const int listBoxItemCount = uiManager.getListBoxItemCount(listBoxElementInstID);
-						for (int i = 0; i < listBoxItemCount; i++)
-						{
-							const Rect listBoxItemRect = uiManager.getListBoxItemGlobalRect(listBoxElementInstID, i);
-							const bool isValidMouseSelection = listBoxItemRect.contains(classicMousePosition);
-							const bool isMouseButtonValid = uiManager.isMouseButtonValidForListBox(listBoxElementInstID, *buttonType);
-							if (isValidMouseSelection && isMouseButtonValid)
+							const Rect listBoxRect = uiManager.getTransformGlobalRect(listBoxElementInstID);
+							const bool isMouseWithinListBoxRect = listBoxRect.contains(classicMousePosition);
+							if (!isMouseWithinListBoxRect)
 							{
-								uiManager.selectListBoxItem(listBoxElementInstID, i, *buttonType);
-								isListBoxItemCallbackExecuted = true;
+								continue;
+							}
+
+							const int listBoxItemCount = uiManager.getListBoxItemCount(listBoxElementInstID);
+							for (int i = 0; i < listBoxItemCount; i++)
+							{
+								const Rect listBoxItemRect = uiManager.getListBoxItemGlobalRect(listBoxElementInstID, i);
+								const bool isValidMouseSelection = listBoxItemRect.contains(classicMousePosition);
+								const bool isMouseButtonValid = uiManager.isMouseButtonValidForListBox(listBoxElementInstID, *buttonType);
+								if (isValidMouseSelection && isMouseButtonValid)
+								{
+									uiManager.selectListBoxItem(listBoxElementInstID, i, *buttonType);
+									isListBoxItemCallbackExecuted = true;
+									break;
+								}
+							}
+
+							if (isListBoxItemCallbackExecuted)
+							{
 								break;
 							}
-						}
-
-						if (isListBoxItemCallbackExecuted)
-						{
-							break;
 						}
 					}
 				}
 
-				for (const MouseButtonChangedListenerEntry *entry : enabledMouseButtonChangedListeners)
+				for (const MouseButtonChangedListenerEntry &entry : enabledMouseButtonChangedListeners)
 				{
-					entry->callback(game, *buttonType, mousePosition, isButtonPress);
+					if (uiManager.isContextTopMostActive(entry.contextName.c_str()))
+					{
+						entry.callback(game, *buttonType, mousePosition, isButtonPress);
+					}
 				}
 
 				for (const InputActionMap *map : activeMaps)
@@ -918,12 +893,12 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 							const InputActionMouseButtonDefinition &mouseButtonDef = def.mouseButtonDef;
 							if (mouseButtonDef.type == *buttonType)
 							{
-								for (const InputActionListenerEntry *entry : enabledInputActionListeners)
+								for (const InputActionListenerEntry &entry : enabledInputActionListeners)
 								{
-									if (entry->actionName == def.name)
+									if ((entry.actionName == def.name) && uiManager.isContextTopMostActive(entry.contextName.c_str()))
 									{
 										InputActionCallbackValues values(game, isButtonPress, false, isButtonRelease);
-										entry->callback(values);
+										entry.callback(values);
 									}
 								}
 							}
@@ -952,9 +927,13 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 
 			if (scrollType.has_value())
 			{
-				for (const MouseScrollChangedListenerEntry *entry : enabledMouseScrollChangedListeners)
+				const std::vector<const InputActionMap*> activeMaps = collectActiveMaps();
+				const std::vector<MouseScrollChangedListenerEntry> enabledMouseScrollChangedListeners = collectTopMostListeners(this->mouseScrollChangedListeners);
+				const std::vector<InputActionListenerEntry> enabledInputActionListeners = collectTopMostListeners(this->inputActionListeners);
+
+				for (const MouseScrollChangedListenerEntry &entry : enabledMouseScrollChangedListeners)
 				{
-					entry->callback(game, *scrollType, mousePosition);
+					entry.callback(game, *scrollType, mousePosition);
 				}
 
 				for (const InputActionMap *map : activeMaps)
@@ -968,12 +947,12 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 							const InputActionMouseScrollDefinition &mouseScrollDef = def.mouseScrollDef;
 							if (mouseScrollDef.type == *scrollType)
 							{
-								for (const InputActionListenerEntry *entry : enabledInputActionListeners)
+								for (const InputActionListenerEntry &entry : enabledInputActionListeners)
 								{
-									if (entry->actionName == def.name)
+									if (entry.actionName == def.name)
 									{
 										InputActionCallbackValues values(game, true, false, false);
-										entry->callback(values);
+										entry.callback(values);
 									}
 								}
 							}
@@ -984,32 +963,36 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 		}
 		else if (this->isMouseMotionEvent(e))
 		{
-			for (const MouseMotionListenerEntry *entry : enabledMouseMotionListeners)
+			const std::vector<MouseMotionListenerEntry> enabledMouseMotionListeners = collectTopMostListeners(this->mouseMotionListeners);
+			for (const MouseMotionListenerEntry &entry : enabledMouseMotionListeners)
 			{
-				entry->callback(game, this->mouseDelta.x, this->mouseDelta.y);
+				entry.callback(game, this->mouseDelta.x, this->mouseDelta.y);
 			}
 		}
 		else if (this->applicationExit(e))
 		{
-			for (const ApplicationExitListenerEntry *entry : enabledApplicationExitListeners)
+			const std::vector<ApplicationExitListenerEntry> enabledApplicationExitListeners = collectBroadcastListeners(this->applicationExitListeners);
+			for (const ApplicationExitListenerEntry &entry : enabledApplicationExitListeners)
 			{
-				entry->callback();
+				entry.callback();
 			}
 		}
 		else if (this->windowResized(e))
 		{
 			const int width = e.window.data1;
 			const int height = e.window.data2;
-			for (const WindowResizedListenerEntry *entry : enabledWindowResizedListeners)
+			const std::vector<WindowResizedListenerEntry> enabledWindowResizedListeners = collectBroadcastListeners(this->windowResizedListeners);
+			for (const WindowResizedListenerEntry &entry : enabledWindowResizedListeners)
 			{
-				entry->callback(width, height);
+				entry.callback(width, height);
 			}
 		}
 		else if (this->renderTargetsReset(e))
 		{
-			for (const RenderTargetsResetListenerEntry *entry : enabledRenderTargetsResetListeners)
+			const std::vector<RenderTargetsResetListenerEntry> enabledRenderTargetsResetListeners = collectBroadcastListeners(this->renderTargetsResetListeners);
+			for (const RenderTargetsResetListenerEntry &entry : enabledRenderTargetsResetListeners)
 			{
-				entry->callback();
+				entry.callback();
 			}
 		}
 		else if (this->renderDeviceReset(e))
@@ -1019,9 +1002,10 @@ void InputManager::update(Game &game, double dt, UiManager &uiManager, const std
 		else if (this->isTextInput(e))
 		{
 			const std::string_view text = e.text.text;
-			for (const TextInputListenerEntry *entry : enabledTextInputListeners)
+			const std::vector<TextInputListenerEntry> enabledTextInputListeners = collectTopMostListeners(this->textInputListeners);
+			for (const TextInputListenerEntry &entry : enabledTextInputListeners)
 			{
-				entry->callback(text);
+				entry.callback(text);
 			}
 		}
 

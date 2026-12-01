@@ -1037,8 +1037,8 @@ namespace MapGeneration
 			else if (inf.hasRiddleIndex(trigger.textIndex))
 			{
 				const INFRiddle &riddleData = inf.getRiddle(trigger.textIndex);
-				DebugLogWarningFormat("Riddles not implemented, trigger (%d, %d).", newTriggerPos.x, newTriggerPos.y);
-				// @todo
+				triggerDef.riddle.init(riddleData.answers, riddleData.riddle, riddleData.correct, riddleData.wrong,
+					riddleData.firstNumber, riddleData.secondNumber);
 			}
 			else if (inf.hasKeyIndex(trigger.textIndex))
 			{
@@ -1824,6 +1824,10 @@ namespace MapGeneration
 
 		const int tileSet = random.next() % 4;
 
+		// 0000:2A73. Each chunk's TARG goes after the ones loaded, offset by the chunk. A chunk that would take
+		// the list past 40h adds none.
+		std::vector<OriginalInt2> targets;
+
 		for (SNInt row = 0; row < depthChunks; row++)
 		{
 			const SNInt zOffset = row * ArenaInteriorUtils::DUNGEON_CHUNK_DIM;
@@ -1873,6 +1877,15 @@ namespace MapGeneration
 
 					MapGeneration::readArenaTrigger(tempTrigger, inf, outLevelDef, outLevelInfoDef, triggerMappings);
 				}
+
+				const Span<const ArenaTypes::MIFTarget> blockTargets = blockLevel.getTARG();
+				if ((static_cast<int>(targets.size()) + blockTargets.getCount()) <= 0x40)
+				{
+					for (const ArenaTypes::MIFTarget &target : blockTargets)
+					{
+						targets.emplace_back(OriginalInt2(xOffset + target.x, zOffset + target.y));
+					}
+				}
 			}
 		}
 
@@ -1908,6 +1921,13 @@ namespace MapGeneration
 			levelMAP1.set(ArenaInteriorUtils::offsetLevelChangeVoxel(levelDownX),
 				ArenaInteriorUtils::offsetLevelChangeVoxel(levelDownZ),
 				ArenaInteriorUtils::convertLevelChangeVoxel(levelDownVoxelByte));
+		}
+
+		for (const OriginalInt2 &target : targets)
+		{
+			const bool inside = (target.x < levelMAP1.getWidth()) && (target.y < levelMAP1.getHeight());
+			const bool usable = (target.x != 0) && (target.y != 0) && inside && (levelMAP1.get(target.x, target.y) == 0);
+			outLevelDef->addTarget(VoxelUtils::originalVoxelToWorldVoxel(target), usable);
 		}
 
 		// Convert temp voxel buffers to the modern format.
@@ -2834,6 +2854,47 @@ void MapGeneration::readMifLocks(Span<const MIFLevel> levels, const INFFile &inf
 		for (const ArenaTypes::MIFLock &lock : locks)
 		{
 			MapGeneration::readArenaLock(lock, inf, &levelDef, outLevelInfoDef, &lockMappings);
+		}
+	}
+}
+
+void MapGeneration::readMifTargets(Span<const MIFLevel> levels, Span<LevelDefinition> &outLevelDefs)
+{
+	for (int i = 0; i < levels.getCount(); i++)
+	{
+		const MIFLevel &level = levels[i];
+		const Span2D<const ArenaVoxelID> map1 = level.getMAP1();
+		for (const ArenaTypes::MIFTarget &target : level.getTARG())
+		{
+			const bool inside = (target.x < map1.getWidth()) && (target.y < map1.getHeight());
+			const bool usable = (target.x != 0) && (target.y != 0) && inside && (map1.get(target.x, target.y) == 0);
+			outLevelDefs[i].addTarget(VoxelUtils::originalVoxelToWorldVoxel(OriginalInt2(target.x, target.y)), usable);
+		}
+	}
+}
+
+void MapGeneration::readQuestPersonDefs(const INFFile &inf, ArenaInteriorType interiorType,
+	const CharacterClassLibrary &charClassLibrary, const EntityDefinitionLibrary &entityDefLibrary,
+	const BinaryAssetLibrary &binaryAssetLibrary, TextureManager &textureManager, LevelInfoDefinition *outLevelInfoDef)
+{
+	if (interiorType != ArenaInteriorType::Dungeon)
+	{
+		return;
+	}
+
+	for (int sex = 0; sex < 2; sex++)
+	{
+		const ArenaFlatIndex flatIndex = inf.findFlatIndexWithItemIndex(static_cast<ArenaItemIndex>(11 + sex));
+		if (flatIndex == static_cast<ArenaFlatIndex>(-1))
+		{
+			continue;
+		}
+
+		EntityDefinition entityDef;
+		if (MapGeneration::tryMakeEntityDefFromArenaFlat(flatIndex, MapType::Interior, interiorType, std::nullopt, std::nullopt, inf,
+			charClassLibrary, entityDefLibrary, binaryAssetLibrary, textureManager, &entityDef))
+		{
+			outLevelInfoDef->setQuestPersonDefID(sex, outLevelInfoDef->addEntityDef(std::move(entityDef)));
 		}
 	}
 }

@@ -77,6 +77,7 @@ std::string TextCinematicUiModel::getSubtitleText(Game &game, const TextCinemati
 	const auto &player = game.player;
 	const std::string &playerFirstName = player.firstName;
 	cinematicText = String::replace(cinematicText, "%pcf", playerFirstName);
+	cinematicText = String::replace(cinematicText, "%pcn", player.displayName);
 
 	// Re-distribute newlines.
 	const std::string newText = String::distributeNewlines(cinematicText, 60);

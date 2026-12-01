@@ -29,6 +29,7 @@ namespace CharacterEquipmentUI
 
 	void showItemDetail(const char *text, Color textColor);
 	void showDropItemMessageBox(const char *titleText, const std::function<void()> &confirmCallback);
+	void showSpellbook();
 
 	void onMouseScrollChanged(Game &game, MouseWheelScrollType type, Int2 position);
 

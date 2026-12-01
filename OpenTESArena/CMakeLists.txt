@@ -186,6 +186,8 @@ SET(TES_GAME
     "${SRC_ROOT}/Game/Game.h"
     "${SRC_ROOT}/Game/GameState.cpp"
     "${SRC_ROOT}/Game/GameState.h"
+    "${SRC_ROOT}/Game/SaveManager.cpp"
+    "${SRC_ROOT}/Game/SaveManager.h"
     "${SRC_ROOT}/Game/Options.cpp"
     "${SRC_ROOT}/Game/Options.h")
 
@@ -284,6 +286,8 @@ SET(TES_INTERFACE
     "${SRC_ROOT}/Interface/PauseMenuUiMVC.h"
     "${SRC_ROOT}/Interface/PauseMenuUiState.cpp"
     "${SRC_ROOT}/Interface/PauseMenuUiState.h"
+    "${SRC_ROOT}/Interface/Spellmaker.cpp"
+    "${SRC_ROOT}/Interface/Spellmaker.h"
     "${SRC_ROOT}/Interface/ProvinceMapUiMVC.cpp"
     "${SRC_ROOT}/Interface/ProvinceMapUiMVC.h"
     "${SRC_ROOT}/Interface/ProvinceMapUiState.cpp"
@@ -449,6 +453,8 @@ SET(TES_SKY
     "${SRC_ROOT}/Sky/SkyVisibilityManager.h")
 
 SET(TES_SPELLS
+    "${SRC_ROOT}/Spells/SpellCast.cpp"
+    "${SRC_ROOT}/Spells/SpellCast.h"
     "${SRC_ROOT}/Spells/SpellDefinition.h")
 
 SET(TES_STATS
@@ -713,7 +719,20 @@ ENDIF()
 
 TARGET_INCLUDE_DIRECTORIES(otesa PUBLIC "${JoltPhysics_SOURCE_DIR}/..")
 TARGET_LINK_LIBRARIES(otesa Jolt components ${EXTERNAL_LIBS})
-SET_TARGET_PROPERTIES(otesa PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${OpenTESArena_BINARY_DIR})
+
+# OTESA_TEST_OUTPUT_DIR puts otesa.exe next to data/ and options/ for manual runs.
+if(OTESA_TEST_OUTPUT_DIR)
+    set(TES_RUNTIME_DIR "${OTESA_TEST_OUTPUT_DIR}")
+else()
+    set(TES_RUNTIME_DIR "${OpenTESArena_BINARY_DIR}")
+endif()
+set_target_properties(otesa PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${TES_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${TES_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASEGENERICNOLTO "${TES_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASEGENERIC "${TES_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASENATIVENOLTO "${TES_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASENATIVE "${TES_RUNTIME_DIR}")
 
 IF (WIN32)
     # Needed for RegGetValueA() in Platform.cpp (Steam install detection). MSVC links this by
@@ -724,6 +743,21 @@ ENDIF()
 ADD_CUSTOM_COMMAND(TARGET otesa POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${TES_DATA_FOLDER} ${TES_EXECUTABLE_RESOURCES_FOLDER}/data
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${TES_OPTIONS_FOLDER} ${TES_EXECUTABLE_RESOURCES_FOLDER}/options)
+
+if(OTESA_TEST_OUTPUT_DIR)
+    if(VULKAN_FOUND)
+        set(TES_TESTER_SOFTWARE_RENDERER OFF)
+    else()
+        set(TES_TESTER_SOFTWARE_RENDERER ON)
+    endif()
+    ADD_CUSTOM_COMMAND(TARGET otesa POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_DIR=${OTESA_TEST_OUTPUT_DIR}"
+            "-DARENA_DIR=${OTESA_ARENA_DIR}"
+            "-DDLL_DIR=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
+            "-DSOFTWARE_RENDERER=${TES_TESTER_SOFTWARE_RENDERER}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/prepare_tester.cmake")
+endif()
 
 IF (WIN32)
     # @todo this doesn't seem to work because SDL2/OpenAL Soft/WildMIDI are not 'imported' libraries with a defined .dll

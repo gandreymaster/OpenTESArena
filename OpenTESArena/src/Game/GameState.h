@@ -66,7 +66,8 @@ enum class CombatResultSourceType
 {
 	PlayerMeleeAttack,
 	PlayerBowProjectile,
-	PlayerSpellProjectile
+	PlayerSpellProjectile,
+	EnemySpellProjectile
 };
 
 // A voxel was hit/affected by something in combat.
@@ -107,6 +108,7 @@ struct CampingState
 	bool isCampingUntilHealed;
 	int untilHealedHoursAccumulated;
 
+	double elapsedGameSeconds;
 	double secondsUntilNextRecoveryTick;
 
 	CampingState();
@@ -121,15 +123,18 @@ struct CampingState
 
 struct TavernRentedRoomState
 {
-	//std::string interiorName; // @todo a better way to uniquely identify this tavern, like LocationDefinitionID + MapType + WorldInt2
+	int provinceDefID;
+	int locationIndex;
+	int doorVoxelOffset;
 	int roomType; // Affects quality of rest.
 	double remainingSeconds;
 
 	TavernRentedRoomState();
 
 	bool hasTimeRemaining() const;
+	bool matchesLocation(int provinceDefID, int locationIndex, int doorVoxelOffset) const;
 
-	void setRentedRoom(int roomType, int hours);
+	void setRentedRoom(int roomType, int hours, int provinceDefID, int locationIndex, int doorVoxelOffset);
 	void update(double dt);
 
 	void clear();
@@ -148,9 +153,73 @@ struct MapExteriorSavedGenInfo
 	void clear();
 };
 
+// 292B:095E / 292B:09AC (STATES). In-memory per-floor state kept across level transitions in a session.
+struct LevelStateKey
+{
+	int provinceDefID;
+	int locationIndex;
+	bool isFinalDungeon;
+	int levelIndex;
+
+	LevelStateKey();
+
+	bool operator==(const LevelStateKey &other) const;
+};
+
+struct SavedFogChunk
+{
+	ChunkInt2 chunkPos;
+	int width;
+	int depth;
+	std::vector<uint8_t> fogBytes; // 0 = visible, 255 = fogged
+};
+
+struct ShopVisitStock
+{
+	uint32_t citySeed;
+	uint16_t door;
+	bool gearReady;
+	bool guildReady;
+	std::vector<ItemDefinitionID> weapons;
+	std::vector<ItemDefinitionID> armors;
+	std::vector<ItemDefinitionID> guild;
+};
+
+struct LevelStateRecord
+{
+	LevelStateKey key;
+	std::vector<WorldInt3> triggeredVoxels; // Consumed '~' lore text, solved '^' riddles, unlocked doors.
+	std::vector<WorldInt3> removedKeys;     // Taken '+' key triggers and key entities.
+	std::vector<WorldInt3> unlockedLocks;   // Erased LOCK entries (doors unlocked by key/lockpick/bash/riddle).
+	std::vector<WorldInt3> clearedWalls;    // Walls opened by riddles and converted to air.
+	std::vector<WorldInt3> takenQuestItems; // Taken *ITEM 13 / QuestItem flats.
+	std::vector<WorldInt3> removedGroundEntities; // Dead/removed enemies, loot piles, and ground items (not keys/quest flats).
+	std::vector<SavedFogChunk> fogChunks;   // Automap fogOfWar for this floor.
+	std::vector<AutomapNoteEntry> automapNotes; // Player-authored notes for this floor.
+};
+
+struct PendingLoadedGameState
+{
+	bool active;
+	int activeLevelIndex;
+	WorldDouble3 playerFeetPosition;
+	Degrees playerAngleX;
+	Degrees playerAngleY;
+	bool hasPrevMapReturn;
+	MapType prevMapType;
+	CoordInt3 prevMapReturnCoord;
+	std::vector<DialogueDirectionsDetailEntry> automapDirections;
+	std::vector<AutomapNoteEntry> automapNotes;
+	std::vector<SavedFogChunk> fogChunks;
+
+	PendingLoadedGameState();
+	void clear();
+};
+
 // Container for currently loaded game/world data.
 class GameState
 {
+	friend class SaveManager;
 public:
 	using SceneChangeMusicFunc = std::function<const MusicDefinition*(Game&)>;
 
@@ -183,6 +252,9 @@ private:
 	CoordInt3 levelTransitionCalculationPlayerCoord;
 	CoordInt3 levelTransitionCalculationTransitionCoord;
 	bool isLevelTransitionCalculationPending;
+
+	// Riddle trigger queued during physics contact and opened on the main thread.
+	std::optional<CoordInt3> pendingRiddleCoord;
 	
 	// Player's current world map location data.
 	WorldMapInstance worldMapInst;
@@ -212,8 +284,17 @@ private:
 
 	std::vector<DialogueDirectionsDetailEntry> automapDirectionsDetailEntries; // Stored directions from NPCs that appear on the automap.
 	std::vector<AutomapNoteEntry> automapNoteEntries; // Player-authored notes.
+	std::vector<LevelStateRecord> levelStates; // In-memory STATES per dungeon level.
+	std::vector<ShopVisitStock> shopVisits; // Remaining magic stock per visited shop/guild door.
+	std::vector<WorldInt3> failedLockpickVoxels; // 2542:028F (PICK_FAILED, up to 32 failed door voxels on current map/floor).
+	PendingLoadedGameState pendingLoadedState;
 
 	void clearMaps();
+	bool tryMakeActiveLevelStateKey(LevelStateKey *outKey) const;
+	LevelStateRecord *findOrAddActiveLevelState();
+	void snapshotActiveLevelAutomap(const Game &game);
+	void snapshotActiveLevelRemovedEntities(const Game &game);
+	void applyActiveLevelState(Game &game);
 public:
 	// Creates incomplete game state with no active world, to be further initialized later.
 	GameState();
@@ -242,6 +323,22 @@ public:
 	void queueLevelTransitionCalculation(const CoordInt3 &playerCoord, const CoordInt3 &transitionCoord);
 	void clearLevelTransitionCalculation();
 
+	bool hasPendingRiddleTrigger() const;
+	const CoordInt3 &getPendingRiddleCoord() const;
+	void queuePendingRiddleTrigger(const CoordInt3 &riddleCoord);
+	void clearPendingRiddleTrigger();
+
+	// In-memory level state (STATES) recording for dungeon floors.
+	void recordActiveLevelTrigger(const CoordInt3 &coord);
+	void recordActiveLevelRemovedKey(const CoordInt3 &coord);
+	void recordActiveLevelUnlockedLock(const CoordInt3 &coord);
+	void recordActiveLevelClearedWall(const CoordInt3 &coord);
+	void recordActiveLevelTakenQuestItem(const WorldInt3 &worldVoxel);
+	void recordActiveLevelRemovedEntity(const WorldInt3 &worldVoxel);
+	void recordPendingDestroyedEntities(Game &game);
+
+	std::vector<ShopVisitStock> &getShopVisits();
+
 	MapType getActiveMapType() const;
 	bool isActiveMapValid() const; // Basically "is there something we can populate the scene with?".
 	int getActiveLevelIndex() const;
@@ -253,6 +350,7 @@ public:
 	ArenaEnvironmentType getEnvironmentType() const; // For enemy encounters.
 	ArenaBuildingType getBuildingType() const; // For enemy encounters.
 	const ProvinceDefinition &getProvinceDefinition() const;
+	ProvinceDefinitionID getProvinceDefID() const;
 	const LocationDefinition &getLocationDefinition() const;
 	int getLocationIndex() const;
 	WorldMapInstance &getWorldMapInstance();
@@ -266,6 +364,9 @@ public:
 	Clock &getClock();
 	const Clock &getClock() const;
 	double getDayPercent() const;
+
+	// Game time in the original's minutes (05CC): 360 days of 0x5A0 minutes a year.
+	uint32_t getArenaMinutes() const;
 
 	// Gets a percentage representing the current progress through the looping chasm animation.
 	double getChasmAnimPercent() const;
@@ -299,6 +400,9 @@ public:
 	void queueEntityInstantiate(const EntityInitInfo &initInfo);
 
 	int spawnEncounterEnemies(Game &game, const EntityEncounterSpawnInfo &spawnInfo) const;
+
+	// One enemy of an original spawn ID (a creature, or 18h + class) standing at the given floor position.
+	EntityInstanceID spawnQuestEnemy(Game &game, int spawnID, int level, const WorldDouble2 &feetPositionXZ) const;
 	void queueCityGuardEncounter(Game &game, bool isViolence);
 
 	Span<const DialogueDirectionsDetailEntry> getAutomapDirectionsDetailEntries() const;
@@ -308,6 +412,11 @@ public:
 	Span<const AutomapNoteEntry> getAutomapNoteEntries() const;
 	void addAutomapNoteEntry(Int2 position, const std::string &text, bool inGameWorld);
 	void clearAutomapNoteEntries();
+
+	// 2542:028F (PICK_FAILED): remembers failed lockpick attempts per map/floor (max 32).
+	bool hasFailedLockpick(const WorldInt3 &worldVoxel) const;
+	void recordFailedLockpick(const WorldInt3 &worldVoxel);
+	void clearFailedLockpicks();
 
 	// Applies any pending scene transition, setting the new level active in the game world and renderer.
 	void applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsSystem, double dt);

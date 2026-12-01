@@ -33,7 +33,7 @@ void CharacterClassLibrary::init(const ExeData &exeData)
 		DebugAssertIndex(preferredAttributesStrs, i);
 		std::string preferredAttributes = preferredAttributesStrs[i];
 
-		const std::vector<ArenaArmorMaterialType> allowedArmors = [&allowedArmorsValues, i]()
+		const std::vector<ArenaArmorMaterialType> allowedArmors = [&allowedArmorsValues, &classNumbersToIDsValues, i]()
 		{
 			// Determine which armors are allowed based on a one-digit value.
 			DebugAssertIndex(allowedArmorsValues, i);
@@ -41,6 +41,13 @@ void CharacterClassLibrary::init(const ExeData &exeData)
 
 			if (value == 0)
 			{
+				// Knight (0x11) cannot wear Leather armor (only Chain and Plate).
+				DebugAssertIndex(classNumbersToIDsValues, i);
+				if (classNumbersToIDsValues[i] == 0x11)
+				{
+					return std::vector<ArenaArmorMaterialType> { ArenaArmorMaterialType::Chain, ArenaArmorMaterialType::Plate };
+				}
+
 				return std::vector<ArenaArmorMaterialType> { ArenaArmorMaterialType::Leather, ArenaArmorMaterialType::Chain, ArenaArmorMaterialType::Plate };
 			}
 			else if (value == 1)

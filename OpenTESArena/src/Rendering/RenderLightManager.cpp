@@ -70,7 +70,7 @@ void RenderLightManager::loadScene(Renderer &renderer)
 }
 
 void RenderLightManager::update(const RenderCamera &camera, bool nightLightsAreActive, bool isFogActive, bool playerHasLight,
-	const EntityChunkManager &entityChunkManager, Renderer &renderer)
+	double playerLightScale, const EntityChunkManager &entityChunkManager, Renderer &renderer)
 {
 	for (const EntityInstanceID entityInstID : entityChunkManager.destroyedEntityIDs)
 	{
@@ -109,7 +109,16 @@ void RenderLightManager::update(const RenderCamera &camera, bool nightLightsAreA
 			entityLight.light.position = Double3::Zero;
 
 			// The original game doesn't seem to update a light's radius after transitioning levels, it just uses the "S:#" from the start level .INF.
-			const double lightEndRadius = *entityLightRadius;
+			double lightEndRadius = *entityLightRadius;
+			if (entityInst.spellStateID >= 0)
+			{
+				const double spellLightRadius = entityChunkManager.spellStates.get(entityInst.spellStateID).lightRadius;
+				if (spellLightRadius > 0.0)
+				{
+					lightEndRadius = spellLightRadius;
+				}
+			}
+
 			entityLight.light.startRadius = lightEndRadius * 0.50;
 			entityLight.light.endRadius = lightEndRadius;
 
@@ -126,15 +135,16 @@ void RenderLightManager::update(const RenderCamera &camera, bool nightLightsAreA
 	{
 		this->playerLight.position = camera.floatingWorldPoint;
 
+		const double lightScale = std::max(playerLightScale, 0.25);
 		if (isFogActive)
 		{
-			this->playerLight.startRadius = ArenaRenderUtils::PLAYER_FOG_LIGHT_START_RADIUS;
-			this->playerLight.endRadius = ArenaRenderUtils::PLAYER_FOG_LIGHT_END_RADIUS;
+			this->playerLight.startRadius = ArenaRenderUtils::PLAYER_FOG_LIGHT_START_RADIUS * lightScale;
+			this->playerLight.endRadius = ArenaRenderUtils::PLAYER_FOG_LIGHT_END_RADIUS * lightScale;
 		}
 		else
 		{
-			this->playerLight.startRadius = ArenaRenderUtils::PLAYER_LIGHT_START_RADIUS;
-			this->playerLight.endRadius = ArenaRenderUtils::PLAYER_LIGHT_END_RADIUS;
+			this->playerLight.startRadius = ArenaRenderUtils::PLAYER_LIGHT_START_RADIUS * lightScale;
+			this->playerLight.endRadius = ArenaRenderUtils::PLAYER_LIGHT_END_RADIUS * lightScale;
 		}
 
 		visibleLights.emplace_back(this->playerLight);

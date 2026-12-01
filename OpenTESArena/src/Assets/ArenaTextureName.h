@@ -44,6 +44,7 @@ namespace ArenaTextureName
 	const std::string GameWorldInterface = "P1.IMG";
 	const std::string IntroTitle = "TITLE.IMG";
 	const std::string IntroQuote = "QUOTE.IMG";
+	const std::string EndHouse = "HOUSE.IMG";
 	const std::string LoadSave = "LOADSAVE.IMG";
 	const std::string Logbook = "LOGBOOK.IMG";
 	const std::string MainMenu = "MENU.IMG";

@@ -1,27 +1,11 @@
 #include <algorithm>
-#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <limits>
 
 #include "CharacterClassDefinition.h"
 
 #include "components/debug/Debug.h"
-
-namespace
-{
-	double GetExperienceMultiplierForLevel(int level)
-	{
-		constexpr double lowLevelMultiplier = 30.0 / 16.0;
-		constexpr double highLevelMultiplier = 1.50;
-		if ((level >= 2) && (level <= 8))
-		{
-			return lowLevelMultiplier;
-		}
-		else
-		{
-			return highLevelMultiplier;
-		}
-	}
-}
 
 CharacterClassDefinition::CharacterClassDefinition()
 {
@@ -125,12 +109,19 @@ int CharacterClassDefinition::getExperienceCap(int level) const
 		return 0;
 	}
 
-	int experienceCap = this->initialExpCap;
+	// 2686:0333. Eight steps of *30/16 reach the original level byte 9
+	// (displayed level 10). The next steps are *24/16. Clamp to INT_MAX to avoid signed overflow hang at high levels.
+	constexpr uint64_t maxCap = static_cast<uint64_t>(std::numeric_limits<int>::max());
+	uint64_t experienceCap = static_cast<uint64_t>(std::max(this->initialExpCap, 0));
 	for (int currentLevel = 2; currentLevel <= level; currentLevel++)
 	{
-		const double multiplier = GetExperienceMultiplierForLevel(currentLevel);
-		experienceCap = static_cast<int>(std::floor(static_cast<double>(experienceCap) * multiplier));
+		const uint64_t multiplier = (currentLevel <= 9) ? 30u : 24u;
+		experienceCap = (experienceCap * multiplier) >> 4;
+		if (experienceCap >= maxCap)
+		{
+			return std::numeric_limits<int>::max();
+		}
 	}
 
-	return experienceCap;
+	return static_cast<int>(experienceCap);
 }

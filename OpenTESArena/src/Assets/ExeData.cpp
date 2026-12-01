@@ -252,12 +252,14 @@ bool ExeDataCalendar::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	const int weekdayNamesOffset = GetExeAddress(*section, "WeekdayNames");
 	const int holidayNamesOffset = GetExeAddress(*section, "HolidayNames");
 	const int holidayDatesOffset = GetExeAddress(*section, "HolidayDates");
+	const int holidayShopFactorsOffset = GetExeAddress(*section, "HolidayShopFactors");
 
 	initStringArrayNullTerminated(this->monthNames, exeBytes, monthNamesOffset);
 	initStringArrayNullTerminated(this->timesOfDay, exeBytes, timesOfDayOffset);
 	initStringArrayNullTerminated(this->weekdayNames, exeBytes, weekdayNamesOffset);
 	initStringArrayNullTerminated(this->holidayNames, exeBytes, holidayNamesOffset);
 	initInt16Array(this->holidayDates, exeBytes, holidayDatesOffset);
+	initInt8Array(this->holidayShopFactors, exeBytes, holidayShopFactorsOffset);
 
 	return true;
 }
@@ -528,6 +530,10 @@ bool ExeDataEntities::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	const int creatureDiseaseListsOffset = GetExeAddress(*section, "CreatureDiseaseLists");
 	const int randomHealingTimeDiseaseIDsOffset = GetExeAddress(*section, "RandomHealingTimeDiseaseIDs");
 	const int undeadCreatureIDsOffset = GetExeAddress(*section, "UndeadCreatureIDs");
+	const int creatureMinWeaponMaterialsOffset = GetExeAddress(*section, "CreatureMinWeaponMaterials");
+	const int creatureSpecialSpellCountsOffset = GetExeAddress(*section, "CreatureSpecialSpellCounts");
+	const int creatureSpecialSpellIDsOffset = GetExeAddress(*section, "CreatureSpecialSpellIDs");
+	const int humanEnemySpellsOffset = GetExeAddress(*section, "HumanEnemySpells");
 	const int finalBossNameOffset = GetExeAddress(*section, "FinalBossName");
 	const int humanEnemyGoldChancesOffset = GetExeAddress(*section, "HumanEnemyGoldChances");
 	const int humanEnemyExpMultipliersOffset = GetExeAddress(*section, "HumanEnemyExperienceMultipliers");
@@ -576,6 +582,10 @@ bool ExeDataEntities::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	initJaggedInt8Array(this->creatureDiseaseLists, diseaseTerminator, exeBytes, creatureDiseaseListsOffset);
 	initInt8Array(this->randomHealingTimeDiseaseIDs, exeBytes, randomHealingTimeDiseaseIDsOffset);
 	initInt8Array(this->undeadCreatureIDs, exeBytes, undeadCreatureIDsOffset);
+	initInt8Array(this->creatureMinWeaponMaterials, exeBytes, creatureMinWeaponMaterialsOffset);
+	initInt8Array(this->creatureSpecialSpellCounts, exeBytes, creatureSpecialSpellCountsOffset);
+	initInt8Array(this->creatureSpecialSpellIDs, exeBytes, creatureSpecialSpellIDsOffset);
+	initInt8Array(this->humanEnemySpells, exeBytes, humanEnemySpellsOffset);
 	this->finalBossName = GetExeStringNullTerminated(exeBytes, finalBossNameOffset);
 	initInt8Array(this->humanEnemyGoldChances, exeBytes, humanEnemyGoldChancesOffset);
 	initInt8Array(this->humanEnemyExpMultipliers, exeBytes, humanEnemyExpMultipliersOffset);
@@ -625,6 +635,7 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	const int lootItemConditionUsesFavorablePercentagesOffset = GetExeAddress(*section, "LootItemConditionUsesFavorablePercentages");
 	const int lootItemConditionPercentagesOffset = GetExeAddress(*section, "LootItemConditionPercentages");
 	const int armorNamesOffset = GetExeAddress(*section, "ArmorNames");
+	const int magicArmorMinLevelsOffset = GetExeAddress(*section, "MagicArmorMinLevels");
 	const int plateArmorNamesOffset = GetExeAddress(*section, "PlateArmorNames");
 	const int plateArmorQualitiesOffset = GetExeAddress(*section, "PlateArmorQualities");
 	const int plateArmorBasePricesOffset = GetExeAddress(*section, "PlateArmorBasePrices");
@@ -638,6 +649,7 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	const int leatherArmorBasePricesOffset = GetExeAddress(*section, "LeatherArmorBasePrices");
 	const int leatherArmorWeightsOffset = GetExeAddress(*section, "LeatherArmorWeights");
 	const int shieldArmorClassesOffset = GetExeAddress(*section, "ShieldArmorClasses");
+	const int armorMaterialPaletteStartsOffset = GetExeAddress(*section, "ArmorMaterialPaletteStarts");
 	const int armorEnchantmentNamesOffset = GetExeAddress(*section, "ArmorEnchantmentNames");
 	const int armorEnchantmentQualitiesOffset = GetExeAddress(*section, "ArmorEnchantmentQualities");
 	const int armorEnchantmentSpellsOffset = GetExeAddress(*section, "ArmorEnchantmentSpells");
@@ -672,7 +684,12 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	const int enhancementItemAttributeNamesOffset = GetExeAddress(*section, "EnhancementItemAttributeNames");
 	const int enhancementItemCumulativeChancesOffset = GetExeAddress(*section, "EnhancementItemCumulativeChances");
 	const int enhancementItemBasePricesOffset = GetExeAddress(*section, "EnhancementItemBasePrices");
+	const int enhancementItemAttributeQualitiesOffset = GetExeAddress(*section, "EnhancementItemAttributeQualities");
+	const int enhancementItemAttributeEffectsOffset = GetExeAddress(*section, "EnhancementItemAttributeEffects");
 	const int enhancementItemAttributePricesOffset = GetExeAddress(*section, "EnhancementItemAttributePrices");
+	const int enhancementItemAttributeGainsOffset = GetExeAddress(*section, "EnhancementItemAttributeGains");
+	const int spellcastingItemCastLevelsOffset = GetExeAddress(*section, "SpellcastingItemCastLevels");
+	const int armorClassItemGradeStepsOffset = GetExeAddress(*section, "ArmorClassItemGradeSteps");
 	const int armorClassItemMaterialChancesOffset = GetExeAddress(*section, "ArmorClassItemMaterialChances");
 	const int armorClassItemMaterialPriceMultipliersOffset = GetExeAddress(*section, "ArmorClassItemMaterialPriceMultipliers");
 	const int potionNamesOffset = GetExeAddress(*section, "PotionNames");
@@ -698,6 +715,27 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	const int itemDetailUsesLeftOffset = GetExeAddress(*section, "ItemDetailUsesLeft");
 	const int itemDetailPotionOffset = GetExeAddress(*section, "ItemDetailPotion");
 	const int staffPieceCountOffset = GetExeAddress(*section, "StaffPieceCount");
+	const int questDoneTextIdsOffset = GetExeAddress(*section, "QuestDoneTextIds");
+	const int errandFailTextIdsOffset = GetExeAddress(*section, "ErrandFailTextIds");
+	const int questAmountStepsOffset = GetExeAddress(*section, "QuestAmountSteps");
+	const int questSizeStepsOffset = GetExeAddress(*section, "QuestSizeSteps");
+	const int questGoalStepsOffset = GetExeAddress(*section, "QuestGoalSteps");
+	const int questPayLevelsOffset = GetExeAddress(*section, "QuestPayLevels");
+	const int questPayPerDayOffset = GetExeAddress(*section, "QuestPayPerDay");
+	const int questRankPairsOffset = GetExeAddress(*section, "QuestRankPairs");
+	const int questOddsOffset = GetExeAddress(*section, "QuestOdds");
+	const int questOddsSize7Offset = GetExeAddress(*section, "QuestOddsSize7");
+	const int questSizedValuesOffset = GetExeAddress(*section, "QuestSizedValues");
+	const int questItemFoundTextOffset = GetExeAddress(*section, "QuestItemFoundText");
+	const int questSurrenderTextOffset = GetExeAddress(*section, "QuestSurrenderText");
+	const int questPersonJoinOffset = GetExeAddress(*section, "QuestPersonJoin");
+	const int questPlaceKindsOffset = GetExeAddress(*section, "QuestPlaceKinds");
+	const int questProvinceItemNamesOffset = GetExeAddress(*section, "QuestProvinceItemNames");
+	const int questErrandItemNamesOffset = GetExeAddress(*section, "QuestErrandItemNames");
+	const int questFetchNamesOffset = GetExeAddress(*section, "QuestFetchNames");
+	const int questDungeonNamesOffset = GetExeAddress(*section, "QuestDungeonNames");
+	const int questPlaceTypesOffset = GetExeAddress(*section, "QuestPlaceTypes");
+	const int staffDungeonNamesOffset = GetExeAddress(*section, "StaffDungeonNames");
 
 	initInt8Array(this->enchantmentChances, exeBytes, enchantmentChancesOffset);
 	initStringArrayNullTerminated(this->materialNames, exeBytes, materialNamesOffset);
@@ -710,6 +748,7 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	initInt8Array(this->lootItemConditionUsesFavorablePercentages, exeBytes, lootItemConditionUsesFavorablePercentagesOffset);
 	initInt8Array(this->lootItemConditionPercentages, exeBytes, lootItemConditionPercentagesOffset);
 	initStringArrayNullTerminated(this->armorNames, exeBytes, armorNamesOffset);
+	initInt8Array(this->magicArmorMinLevels, exeBytes, magicArmorMinLevelsOffset);
 	initStringArrayNullTerminated(this->plateArmorNames, exeBytes, plateArmorNamesOffset);
 	initInt8Array(this->plateArmorQualities, exeBytes, plateArmorQualitiesOffset);
 	initInt8Array(this->plateArmorBasePrices, exeBytes, plateArmorBasePricesOffset);
@@ -723,6 +762,7 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	initInt8Array(this->leatherArmorBasePrices, exeBytes, leatherArmorBasePricesOffset);
 	initInt16Array(this->leatherArmorWeights, exeBytes, leatherArmorWeightsOffset);
 	initInt8Array(this->shieldArmorClasses, exeBytes, shieldArmorClassesOffset);
+	initInt8Array(this->armorMaterialPaletteStarts, exeBytes, armorMaterialPaletteStartsOffset);
 	initStringArrayNullTerminated(this->armorEnchantmentNames, exeBytes, armorEnchantmentNamesOffset);
 	initInt8Array(this->armorEnchantmentQualities, exeBytes, armorEnchantmentQualitiesOffset);
 	initInt8Array(this->armorEnchantmentSpells, exeBytes, armorEnchantmentSpellsOffset);
@@ -757,10 +797,16 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	initStringArrayNullTerminated(this->enhancementItemAttributeNames, exeBytes, enhancementItemAttributeNamesOffset);
 	initInt8Array(this->enhancementItemCumulativeChances, exeBytes, enhancementItemCumulativeChancesOffset);
 	initInt16Array(this->enhancementItemBasePrices, exeBytes, enhancementItemBasePricesOffset);
+	initInt8Array(this->enhancementItemAttributeQualities, exeBytes, enhancementItemAttributeQualitiesOffset);
+	initInt8Array(this->enhancementItemAttributeEffects, exeBytes, enhancementItemAttributeEffectsOffset);
 	initInt16Array(this->enhancementItemAttributePrices, exeBytes, enhancementItemAttributePricesOffset);
+	initInt8Array(this->enhancementItemAttributeGains, exeBytes, enhancementItemAttributeGainsOffset);
+	initInt8Array(this->spellcastingItemCastLevels, exeBytes, spellcastingItemCastLevelsOffset);
+	initInt8Array(this->armorClassItemGradeSteps, exeBytes, armorClassItemGradeStepsOffset);
 	initInt8Array(this->armorClassItemMaterialChances, exeBytes, armorClassItemMaterialChancesOffset);
 	initInt16Array(this->armorClassItemMaterialPriceMultipliers, exeBytes, armorClassItemMaterialPriceMultipliersOffset);
 	initStringArrayNullTerminated(this->potionNames, exeBytes, potionNamesOffset);
+	initInt8Array(this->potionSpells, exeBytes, potionGoldPricesOffset - static_cast<int>(std::size(this->potionSpells)));
 	initInt16Array(this->potionGoldPrices, exeBytes, potionGoldPricesOffset);
 	this->unidentifiedPotionName = GetExeStringNullTerminated(exeBytes, unidentifiedPotionNameOffset);
 	initStringArrayNullTerminated(this->bodyPartNames, exeBytes, bodyPartNamesOffset);
@@ -783,6 +829,59 @@ bool ExeDataEquipment::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	this->itemDetailUsesLeft = GetExeStringNullTerminated(exeBytes, itemDetailUsesLeftOffset);
 	this->itemDetailPotion = GetExeStringNullTerminated(exeBytes, itemDetailPotionOffset); 
 	this->staffPieceCount = GetExeStringNullTerminated(exeBytes, staffPieceCountOffset);
+	initInt8Array(this->questDoneTextIds, exeBytes, questDoneTextIdsOffset);
+	initInt8Array(this->errandFailTextIds, exeBytes, errandFailTextIdsOffset);
+	initInt8Array(this->questAmountSteps, exeBytes, questAmountStepsOffset);
+	initInt8Array(this->questSizeSteps, exeBytes, questSizeStepsOffset);
+	initInt8Array(this->questGoalSteps, exeBytes, questGoalStepsOffset);
+	initInt8Array(this->questPayLevels, exeBytes, questPayLevelsOffset);
+	initInt8Array(this->questPayPerDay, exeBytes, questPayPerDayOffset);
+	initInt8Array(this->questRankPairs, exeBytes, questRankPairsOffset);
+	initInt8Array(this->questOdds, exeBytes, questOddsOffset);
+	initInt8Array(this->questOddsSize7, exeBytes, questOddsSize7Offset);
+	initInt8Array(this->questSizedValues, exeBytes, questSizedValuesOffset);
+	this->questItemFoundText = GetExeStringNullTerminated(exeBytes, questItemFoundTextOffset);
+	this->questSurrenderText = GetExeStringNullTerminated(exeBytes, questSurrenderTextOffset);
+	this->questPersonJoin = GetExeStringNullTerminated(exeBytes, questPersonJoinOffset);
+	initStringArrayNullTerminated(this->questPlaceKinds, exeBytes, questPlaceKindsOffset);
+	initStringArrayNullTerminated(this->questProvinceItemNames, exeBytes, questProvinceItemNamesOffset);
+	initStringArrayNullTerminated(this->questErrandItemNames, exeBytes, questErrandItemNamesOffset);
+	initStringArrayNullTerminated(this->questFetchNames, exeBytes, questFetchNamesOffset);
+	initStringArrayNullTerminated(this->questDungeonNames, exeBytes, questDungeonNamesOffset);
+	initStringArrayNullTerminated(this->questPlaceTypes, exeBytes, questPlaceTypesOffset);
+	initStringArrayNullTerminated(this->staffDungeonNames, exeBytes, staffDungeonNamesOffset);
+
+	// DATA 7308..74E9 relative to QuestPlaceTypes (DATA 730F) for %ds, %adv, %adj, %des, %pre, %suf.
+	auto initQuestDescWordList = [&exeBytes](QuestDescWordList &outList, int offset)
+	{
+		outList = QuestDescWordList();
+		if ((offset < 0) || (offset + 2 >= exeBytes.getCount()))
+		{
+			return;
+		}
+		outList.sharedCount = static_cast<uint8_t>(exeBytes[offset]);
+		outList.genderedCount = static_cast<uint8_t>(exeBytes[offset + 1]);
+		const int totalCount = static_cast<int>(outList.sharedCount) + (2 * static_cast<int>(outList.genderedCount));
+		outList.words.reserve(totalCount);
+		int cursor = offset + 2;
+		for (int i = 0; (i < totalCount) && (cursor < exeBytes.getCount()); i++)
+		{
+			std::string word = GetExeStringNullTerminated(exeBytes, cursor);
+			cursor += static_cast<int>(word.size()) + 1;
+			outList.words.emplace_back(std::move(word));
+		}
+	};
+
+	if ((questPlaceTypesOffset >= 7) && (questPlaceTypesOffset + 0x1DA < exeBytes.getCount()))
+	{
+		this->questDescBlank.assign(reinterpret_cast<const char*>(exeBytes.begin() + (questPlaceTypesOffset - 7)), 4);
+		this->questDescFormat = GetExeStringNullTerminated(exeBytes, questPlaceTypesOffset + 0x79);
+		initQuestDescWordList(this->questDescAdv, questPlaceTypesOffset + 0xA7);
+		initQuestDescWordList(this->questDescAdj, questPlaceTypesOffset + 0xF0);
+		initQuestDescWordList(this->questDescDes, questPlaceTypesOffset + 0x144);
+		initQuestDescWordList(this->questDescPre, questPlaceTypesOffset + 0x18A);
+		initQuestDescWordList(this->questDescSuf, questPlaceTypesOffset + 0x1DA);
+	}
 
 	return true;
 }
@@ -850,6 +949,12 @@ bool ExeDataLocations::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	const int startDungeonMifNameOffset = GetExeAddress(*section, "StartDungeonMifName");
 	const int finalDungeonMifNameOffset = GetExeAddress(*section, "FinalDungeonMifName");
 	const int staffProvincesOffset = GetExeAddress(*section, "StaffProvinces");
+	const int staffTownsOffset = GetExeAddress(*section, "StaffTowns");
+	const int staffBuildingsOffset = GetExeAddress(*section, "StaffBuildings");
+	const int staffTemplesOffset = GetExeAddress(*section, "StaffTemples");
+	const int staffClueLocationNamesOffset = GetExeAddress(*section, "StaffClueLocationNames");
+	const int staffNothingFurtherOffset = GetExeAddress(*section, "StaffNothingFurther");
+	const int emperorNoTimeOffset = GetExeAddress(*section, "EmperorNoTime");
 	const int climatesOffset = GetExeAddress(*section, "Climates");
 	const int weatherTableOffset = GetExeAddress(*section, "WeatherTable");
 	const int climateSpeedTablesOffset = GetExeAddress(*section, "ClimateSpeedTables");
@@ -879,6 +984,12 @@ bool ExeDataLocations::init(Span<const std::byte> exeBytes, const KeyValueFile &
 	this->startDungeonMifName = GetExeStringNullTerminated(exeBytes, startDungeonMifNameOffset);
 	this->finalDungeonMifName = GetExeStringNullTerminated(exeBytes, finalDungeonMifNameOffset);
 	initInt8Array(this->staffProvinces, exeBytes, staffProvincesOffset);
+	initStringArrayNullTerminated(this->staffTowns, exeBytes, staffTownsOffset);
+	initInt8Array(this->staffBuildings, exeBytes, staffBuildingsOffset);
+	initStringArrayNullTerminated(this->staffTemples, exeBytes, staffTemplesOffset);
+	initStringArrayNullTerminated(this->staffClueLocationNames, exeBytes, staffClueLocationNamesOffset);
+	this->staffNothingFurther = GetExeStringNullTerminated(exeBytes, staffNothingFurtherOffset);
+	this->emperorNoTime = GetExeStringNullTerminated(exeBytes, emperorNoTimeOffset);
 	initInt8Array(this->climates, exeBytes, climatesOffset);
 	initInt8Array(this->weatherTable, exeBytes, weatherTableOffset);
 	init2DInt8Array(this->climateSpeedTables, exeBytes, climateSpeedTablesOffset);
@@ -944,6 +1055,117 @@ bool ExeDataMeta::init(Span<const std::byte> exeBytes, const KeyValueFile &keyVa
 	return true;
 }
 
+namespace
+{
+	bool isSpellKindHandler(uint16_t handler)
+	{
+		switch (handler)
+		{
+		case 0x004F:
+		case 0x0142:
+		case 0x01B3:
+		case 0x020C:
+		case 0x0278:
+		case 0x030F:
+		case 0x037D:
+		case 0x03C1:
+		case 0x03F1:
+		case 0x03F2:
+		case 0x0447:
+		case 0x0497:
+		case 0x04FA:
+		case 0x05CE:
+		case 0x0712:
+		case 0x0713:
+		case 0x0723:
+		case 0x075A:
+		case 0x078C:
+		case 0x0793:
+		case 0x07A3:
+		case 0x07DB:
+		case 0x0822:
+		case 0x0841:
+		case 0x0863:
+			return true;
+		default:
+			return false;
+		}
+	}
+}
+
+ExeDataSpells::ExeDataSpells()
+{
+	std::fill(std::begin(this->words), std::end(this->words), static_cast<uint16_t>(0));
+	this->handlersValid = false;
+}
+
+bool ExeDataSpells::init(Span<const std::byte> exeBytes)
+{
+	std::fill(std::begin(this->words), std::end(this->words), static_cast<uint16_t>(0));
+	this->handlersValid = false;
+
+	const int tableBytes = ExeDataSpells::WordCount * static_cast<int>(sizeof(uint16_t));
+	const int kindBytes = ExeDataSpells::KindCount * static_cast<int>(sizeof(uint16_t));
+	if (exeBytes.getCount() < tableBytes)
+	{
+		return true;
+	}
+
+	const uint8_t *bytes = reinterpret_cast<const uint8_t*>(exeBytes.begin());
+	const int lastStart = exeBytes.getCount() - tableBytes;
+	int address = -1;
+	for (int i = 0; i <= lastStart; i += 2)
+	{
+		bool matches = true;
+		for (int kindIndex = 0; kindIndex < ExeDataSpells::KindCount; kindIndex++)
+		{
+			const uint16_t handler = Bytes::getLE16(bytes + i + (kindIndex * static_cast<int>(sizeof(uint16_t))));
+			if (!isSpellKindHandler(handler))
+			{
+				matches = false;
+				break;
+			}
+		}
+
+		if (matches)
+		{
+			address = i;
+			break;
+		}
+	}
+
+	if (address < 0)
+	{
+		DebugLogWarning("Spell handler table was not found in the unpacked executable. Spell effects fall back to placeholder damage.");
+		return true;
+	}
+
+	for (int i = 0; i < ExeDataSpells::WordCount; i++)
+	{
+		this->words[i] = Bytes::getLE16(bytes + address + (i * static_cast<int>(sizeof(uint16_t))));
+	}
+
+	this->handlersValid = true;
+	DebugLogFormat("Spell handler table found at %d (%d kind bytes).", address, kindBytes);
+	return true;
+}
+
+uint16_t ExeDataSpells::readWord(int dgroupOffset) const
+{
+	if ((dgroupOffset < ExeDataSpells::KindTableOffset) || (((dgroupOffset - ExeDataSpells::KindTableOffset) % 2) != 0))
+	{
+		return 0;
+	}
+
+	const int index = (dgroupOffset - ExeDataSpells::KindTableOffset) / 2;
+	if ((index < 0) || (index >= ExeDataSpells::WordCount))
+	{
+		return 0;
+	}
+
+	return this->words[index];
+}
+
 bool ExeDataQuests::init(Span<const std::byte> exeBytes, const KeyValueFile &keyValueFile)
 {
 	const std::string sectionName = "Quests";
@@ -956,9 +1178,44 @@ bool ExeDataQuests::init(Span<const std::byte> exeBytes, const KeyValueFile &key
 
 	const int mainQuestItemNamesOffset = GetExeAddress(*section, "MainQuestItemNames");
 	const int staffPiecesOffset = GetExeAddress(*section, "StaffPieces");
+	const int artifactNamesOffset = GetExeAddress(*section, "ArtifactNames");
+	const int artifactProvincesOffset = GetExeAddress(*section, "ArtifactProvinces");
+	const int artifactPiecesOffset = GetExeAddress(*section, "ArtifactPieces");
+	const int artifactBaseTypesOffset = GetExeAddress(*section, "ArtifactBaseTypes");
+	const int artifactSpellsOffset = GetExeAddress(*section, "ArtifactSpells");
+	const int artifactArmorRatingsOffset = GetExeAddress(*section, "ArtifactArmorRatings");
+	const int artifactCofferGoldOffset = GetExeAddress(*section, "ArtifactCofferGold");
+	const int artifactCharmUsedOffset = GetExeAddress(*section, "ArtifactCharmUsed");
+	const int questAmbushChancesOffset = GetExeAddress(*section, "QuestAmbushChances");
+	const int questAmbushDaySkipOffset = GetExeAddress(*section, "QuestAmbushDaySkip");
+	const int questAmbushTableOffset = GetExeAddress(*section, "QuestAmbushTable");
+	const int questFactionNamesOffset = GetExeAddress(*section, "QuestFactionNames");
+	const int questRivalFormatOffset = GetExeAddress(*section, "QuestRivalFormat");
 
 	initStringArrayNullTerminated(this->mainQuestItemNames, exeBytes, mainQuestItemNamesOffset);
 	this->staffPieces = GetExeStringNullTerminated(exeBytes, staffPiecesOffset);
+	initStringArrayNullTerminated(this->artifactNames, exeBytes, artifactNamesOffset);
+	initInt8Array(this->artifactProvinces, exeBytes, artifactProvincesOffset);
+	initInt8Array(this->artifactPieces, exeBytes, artifactPiecesOffset);
+	initInt8Array(this->artifactBaseTypes, exeBytes, artifactBaseTypesOffset);
+	initInt8Array(this->artifactSpells, exeBytes, artifactSpellsOffset);
+	initInt8Array(this->artifactArmorRatings, exeBytes, artifactArmorRatingsOffset);
+	this->artifactCofferGold = GetExeStringNullTerminated(exeBytes, artifactCofferGoldOffset);
+	this->artifactCharmUsed = GetExeStringNullTerminated(exeBytes, artifactCharmUsedOffset);
+	initInt8Array(this->ambushChances, exeBytes, questAmbushChancesOffset);
+	this->ambushDaySkip.clear();
+	for (int offset = questAmbushDaySkipOffset; offset < exeBytes.getCount(); offset++)
+	{
+		const uint8_t value = static_cast<uint8_t>(exeBytes[offset]);
+		if (value == 0)
+		{
+			break;
+		}
+		this->ambushDaySkip.emplace_back(value);
+	}
+	initInt8Array(this->ambushTable, exeBytes, questAmbushTableOffset);
+	initStringArrayNullTerminated(this->factionNames, exeBytes, questFactionNamesOffset);
+	this->rivalFormat = GetExeStringNullTerminated(exeBytes, questRivalFormatOffset);
 
 	return true;
 }
@@ -1078,6 +1335,7 @@ bool ExeDataServices::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	const int magesGuildModalExitOffset = GetExeAddress(*section, "MagesGuildModalExit");
 	const int magesGuildItemAlreadyIdentifiedOffset = GetExeAddress(*section, "MagesGuildItemAlreadyIdentified");
 	const int magesGuildItemIdentifyCostOffset = GetExeAddress(*section, "MagesGuildItemIdentifyCost");
+	const int magesGuildIdentifyFreeOffset = GetExeAddress(*section, "MagesGuildIdentifyFree");
 	const int magesGuildPickItemModalTitleOffset = GetExeAddress(*section, "MagesGuildPickItemModalTitle");
 	const int magesGuildPickItemModalPotionsOffset = GetExeAddress(*section, "MagesGuildPickItemModalPotions");
 	const int magesGuildPickItemModalMagicItemsOffset = GetExeAddress(*section, "MagesGuildPickItemModalMagicItems");
@@ -1142,6 +1400,10 @@ bool ExeDataServices::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	this->equipmentBuyModalWeapons = GetExeStringNullTerminated(exeBytes, equipmentBuyModalWeaponsOffset);
 	this->equipmentBuyModalArmor = GetExeStringNullTerminated(exeBytes, equipmentBuyModalArmorOffset);
 	this->equipmentStealSuccess = GetExeStringNullTerminated(exeBytes, equipmentStealSuccessOffset);
+	// Both executables keep these at the same distance from the success line (DGROUP 8B29).
+	const int equipmentStealBase = equipmentStealSuccessOffset - 0x8B29;
+	this->equipmentInventoryFull = GetExeStringNullTerminated(exeBytes, equipmentStealBase + 0x19DE);
+	this->equipmentStealUnsuccessful = GetExeStringNullTerminated(exeBytes, equipmentStealBase + 0x20FA);
 	this->equipmentItemEquippedWhenSelling = GetExeStringNullTerminated(exeBytes, equipmentItemEquippedWhenSellingOffset);
 	this->equipmentItemEquippedWhenSellingYes = GetExeStringNullTerminated(exeBytes, equipmentItemEquippedWhenSellingYesOffset);
 	this->equipmentItemEquippedWhenSellingNo = GetExeStringNullTerminated(exeBytes, equipmentItemEquippedWhenSellingNoOffset);
@@ -1153,6 +1415,7 @@ bool ExeDataServices::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	this->magesGuildModalExit = GetExeStringNullTerminated(exeBytes, magesGuildModalExitOffset);
 	this->magesGuildItemAlreadyIdentified = GetExeStringNullTerminated(exeBytes, magesGuildItemAlreadyIdentifiedOffset);
 	this->magesGuildItemIdentifyCost = GetExeStringNullTerminated(exeBytes, magesGuildItemIdentifyCostOffset);
+	this->magesGuildIdentifyFree = GetExeStringNullTerminated(exeBytes, magesGuildIdentifyFreeOffset);
 	this->magesGuildPickItemModalTitle = GetExeStringNullTerminated(exeBytes, magesGuildPickItemModalTitleOffset);
 	this->magesGuildPickItemModalPotions = GetExeStringNullTerminated(exeBytes, magesGuildPickItemModalPotionsOffset);
 	this->magesGuildPickItemModalMagicItems = GetExeStringNullTerminated(exeBytes, magesGuildPickItemModalMagicItemsOffset);
@@ -1187,6 +1450,11 @@ bool ExeDataServices::init(Span<const std::byte> exeBytes, const KeyValueFile &k
 	this->templeDonationAmount = GetExeStringNullTerminated(exeBytes, templeDonationAmountOffset);
 	this->templePlayerIsNotDiseased = GetExeStringNullTerminated(exeBytes, templePlayerIsNotDiseasedOffset);
 	this->templeServiceCost = GetExeStringNullTerminated(exeBytes, templeServiceCostOffset);
+	initStringArrayNullTerminated(this->templeCureNames, exeBytes, templeReceiveCuringOffset + 0x2D);
+	const std::string templeCureAllEntry = GetExeStringNullTerminated(exeBytes, templeReceiveCuringOffset + 0x1A);
+	const size_t templeCureAllNewline = templeCureAllEntry.find('\n');
+	this->templeCureAll = (templeCureAllNewline != std::string::npos) ? templeCureAllEntry.substr(templeCureAllNewline + 1) : templeCureAllEntry;
+	initInt8Array(this->templeCurePrices, exeBytes, templeServiceCostOffset - 6);
 	this->citizenModalTitle = GetExeStringNullTerminated(exeBytes, citizenModalTitleOffset);
 	this->citizenModalWhoAreYou = GetExeStringNullTerminated(exeBytes, citizenModalWhoAreYouOffset);
 	this->citizenModalWhereIs = GetExeStringNullTerminated(exeBytes, citizenModalWhereIsOffset);
@@ -1378,6 +1646,8 @@ bool ExeDataUI::init(Span<const std::byte> exeBytes, const KeyValueFile &keyValu
 	const int race4HelmetPaletteValuesOffset = GetExeAddress(*section, "Race4HelmetPaletteValues");
 	const int currentWorldPositionOffset = GetExeAddress(*section, "CurrentWorldPosition");
 	const int inspectedEntityNameOffset = GetExeAddress(*section, "InspectedEntityName");
+	const int cannotSaveInBuildingOffset = GetExeAddress(*section, "CannotSaveInBuilding");
+	const int saveKindlyWaitOffset = GetExeAddress(*section, "SaveKindlyWait");
 
 	this->chooseClassList.init(exeBytes, chooseClassListOffset);
 	this->buyingWeapons.init(exeBytes, buyingWeaponsOffset);
@@ -1400,6 +1670,8 @@ bool ExeDataUI::init(Span<const std::byte> exeBytes, const KeyValueFile &keyValu
 	initInt8Array(this->race4HelmetPaletteValues, exeBytes, race4HelmetPaletteValuesOffset);
 	this->currentWorldPosition = GetExeStringNullTerminated(exeBytes, currentWorldPositionOffset);
 	this->inspectedEntityName = GetExeStringNullTerminated(exeBytes, inspectedEntityNameOffset);
+	this->cannotSaveInBuilding = GetExeStringNullTerminated(exeBytes, cannotSaveInBuildingOffset);
+	this->saveKindlyWait = GetExeStringNullTerminated(exeBytes, saveKindlyWaitOffset);
 
 	return true;
 }
@@ -1523,6 +1795,7 @@ bool ExeData::init(bool floppyVersion)
 	}
 
 	this->isFloppyVersion = floppyVersion;
+	this->spells.init(exeBytes);
 
 	return true;
 }

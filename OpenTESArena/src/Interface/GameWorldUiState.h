@@ -19,6 +19,8 @@
 class Game;
 class ItemInventory;
 
+enum class ArenaInteriorType;
+
 using GameWorldPopUpClosedCallback = std::function<void()>;
 
 enum class GameWorldInteractionType
@@ -52,8 +54,7 @@ enum class ConversationListBoxType
 	MagesGuildMagicItems,
 	MagesGuildSpells,
 	TavernDrinks,
-	TavernRooms,
-	TempleCuring
+	TavernRooms
 };
 
 struct GameWorldUiInitInfo
@@ -73,7 +74,10 @@ struct GameWorldUiState
 	UiContextInstanceID lootPopUpContextInstID;
 	UiContextInstanceID campModalContextInstID;
 	UiContextInstanceID campManualHoursModalContextInstID;
+	UiContextInstanceID repairNumberContextInstID;
+	UiContextInstanceID riddleContextInstID;
 	UiContextInstanceID conversationModalContextInstID;
+	UiContextInstanceID spellmakerContextInstID;
 	UiContextInstanceID shopkeeperBgContextInstID; // Just decoration, no interaction.
 
 	UiTextureID statusBarsTextureID; // Health + stamina + spell points.
@@ -103,7 +107,17 @@ struct GameWorldUiState
 
 	double playerHurtRemainingSeconds;
 
+	// Casting hands (fire.cfa and the other element graphics). -1 when not playing.
+	static constexpr int CastHandElementCount = 5;
+	static constexpr int CastHandMaxFrames = 16;
+	int castHandElement;
+	int castHandFrameCount;
+	double castHandSeconds;
+	UiTextureID castHandMirrorTextureIDs[CastHandElementCount][CastHandMaxFrames];
+
 	std::string campManualHoursInputText; // Number of hours to manually rest.
+	std::string repairNumberInputText;
+	std::string riddleInputText;
 
 	std::vector<DialogueDirectionsDetailEntry> dialogueWhereIsDetailEntries; // After asking for all inns/temples/stores in "Where Is..." menu.
 	PlayerEffectsState dialogueStartPlayerEffectsState; // Cached when beginning dialogue and checked upon leaving dialogue (for drunk effect).
@@ -131,13 +145,63 @@ namespace GameWorldUI
 	void showLootPopUp(ItemInventory &itemInventory, const GameWorldPopUpClosedCallback &callback);
 	void showCampModal();
 	void showCampManualHoursModal();
+	// 292B:05A2. Dungeon riddle prompt triggered by a '^' voxel trigger.
+	void showRiddlePrompt(const CoordInt3 &riddleCoord);
 	void showPlayerHurt();
+	void startCastHands(int element);
+	void stopCastHands();
 
 	// Sets only the given map active and other conversation maps inactive.
 	void setConversationMessageBoxInputActionMapActive(const char *mapName);
 	void addConversationMessageBoxInputActionListeners(const char *mapName);
 
 	void showConversationMessageBox(ConversationMessageBoxType messageBoxType);
+	// 1194:8F1E. An offered errand of this tavern: its text, yes or no, then the tavern menu.
+	bool tryOfferTavernErrand();
+	bool tryStartArtifactInformant();
+	void clearSessionState();
+	// 1194:8F7B. The palace offers the province find quest made for this city.
+	bool tryOfferProvinceQuest();
+	// 1194:8F99. An errand under way is advanced or finished at this building.
+	bool tryAdvanceErrand(ConversationMessageBoxType returnBox);
+	// 1194:99F8. On a new day, errands past their deadline are dropped.
+	void expireErrands();
+	// 1194:98E8. Find quests (stages 0 and 1) fail when the hour passes their deadline.
+	void expireProvinceQuests();
+	// 1194:86F2. Every game minute, rolls a quest ambush for an active province quest.
+	void tickQuestAmbush(Game &game);
+	// When the fetch or rescue flats cannot be placed, reaching the last level counts as finding the item or person.
+	void noticeFetchItem();
+	// 2AA1:06F6, 1194:A19C. A creature of the guard quest's kind dying in its dungeon marks it done.
+	void noticeGuardKill(int creatureDefID);
+	// 2AA1:07A4. The fetch quest's person under half health gives up. True when it did (it must not die from this hit).
+	bool tryQuestSurrender(Game &game, EntityInstanceID entityInstID);
+	// 1194:89D4. Random encounters skip the kind a guard or fetch quest waits for.
+	bool isQuestCreatureWaited(const Game &game, int spawnID);
+	// 1194:A206. The quest person's name: race of the giving province, seed from the record.
+	std::string getQuestPersonName(const QuestRecord &record);
+	// 2433:0BF4 and 1194:D363. The staff's flat clicked: the parchment in the map dungeon, the piece in the staff dungeon.
+	void noticeStaffPiece();
+	// 1194:D340, D3AF. A finished rest may play the staff dream. True when that dream took the wake-up message.
+	bool tryStaffDream(Game &game, const std::string &restMessage);
+	// 1194:D593. The piece's person, in the named town's palace, guild, or temple. True when that talk takes the click.
+	bool tryStaffPerson(ArenaInteriorType interiorType, const std::string &buildingName);
+	// 0000:41A4. Audience with the Emperor at stage 8: clears keys, plays MORPH.FLC and Jagar's 5A7h speech, then enters IMPPAL.MIF.
+	void startEmperorAudience(const std::function<void()> &enterPalace);
+	// 1194:D593 away from buildings: a citizen asked about the piece's place answers 519h, 51Ah or 51Bh + piece.
+	void onStaffPlaceAsked();
+	// Puts the artifact chest on the level. Without a staff flat in the dungeon, its last level gives the piece.
+	void placeQuestFlats(Game &game);
+	// The artifact chest or the level's own staff flat, on its turn.
+	bool tryTakeQuestFlat(Game &game, EntityInstanceID entityInstID);
+	// A staff flat clicked off its turn stays where it is in the main-quest dungeons.
+	bool keepsStaffFlat(const Game &game);
+	// 2294:0F33. The artifact map chest, then the chest that gives the artifact.
+	bool noticeArtifactChest();
+	// 2AA1:017C and 021B. A hit wears the held artifact. At 0 it vanishes and another step can be offered.
+	void wearArtifact(Game &game, int damage);
+	// 24FA:07CD and 29CF:07C3. Using the artifact casts its spell, or the coffer's gold, or the key's Open.
+	void useArtifact(Game &game);
 	void showConversationListBox(ConversationListBoxType listBoxType);
 	void showShopkeeperBackground(const char *titleText);
 	int getCurrentServiceQuality(ArenaRandom &arenaRandom);
@@ -148,12 +212,11 @@ namespace GameWorldUI
 	UiButtonCallback makeShopkeeperItemPurchaseCallback(ItemDefinitionID itemDefID, int itemGoldPrice, ConversationMessageBoxType returnMessageBoxType);
 	UiButtonCallback makeShopkeeperItemSellCallback(int playerInventorySlotIndex);
 	UiButtonCallback makeShopkeeperItemRepairCallback(int playerInventorySlotIndex);
-	UiButtonCallback makeMagesGuildSpellPurchaseCallback(const std::string &spellName);
+	UiButtonCallback makeMagesGuildSpellPurchaseCallback(int spellIndex, int goldPrice);
 	UiButtonCallback makeTavernDrinkPurchaseCallback(const std::string &drinkName, int drinkGoldPrice);
 	UiButtonCallback makeTavernRoomPurchaseCallback(int roomType, int goldPrice);
-	UiButtonCallback makeTempleCurePurchaseCallback();
 	void onPlayerStealItemSuccess(const ItemLibraryPredicate &stealableItemsPredicate, ConversationMessageBoxType mainMessageBoxType);
-	void onPlayerStealItemFailure();
+	void onPlayerStealItemFailure(int thievingChance, ConversationMessageBoxType mainMessageBoxType);
 
 	bool isTriggerTextVisible();
 	bool isActionTextVisible();
@@ -226,10 +289,12 @@ namespace GameWorldUI
 	void onStealInputAction(const InputActionCallbackValues &values);
 	void onStatusInputAction(const InputActionCallbackValues &values);
 	void onCastMagicInputAction(const InputActionCallbackValues &values);
+	void onNextSpellInputAction(const InputActionCallbackValues &values);
 	void onLogbookInputAction(const InputActionCallbackValues &values);
 	void onUseItemInputAction(const InputActionCallbackValues &values);
 	void onCampInputAction(const InputActionCallbackValues &values);
 	void onToggleCompassInputAction(const InputActionCallbackValues &values);
+	void onNextPotionInputAction(const InputActionCallbackValues &values);
 	void onPlayerPositionInputAction(const InputActionCallbackValues &values);
 	void onPauseMenuInputAction(const InputActionCallbackValues &values);
 
@@ -325,10 +390,12 @@ namespace GameWorldUI
 		DECLARE_UI_FUNC(GameWorldUI, onStealInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onStatusInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onCastMagicInputAction),
+		DECLARE_UI_FUNC(GameWorldUI, onNextSpellInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onLogbookInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onUseItemInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onCampInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onToggleCompassInputAction),
+		DECLARE_UI_FUNC(GameWorldUI, onNextPotionInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onPlayerPositionInputAction),
 		DECLARE_UI_FUNC(GameWorldUI, onPauseMenuInputAction),
 

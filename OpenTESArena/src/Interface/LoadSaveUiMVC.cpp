@@ -4,6 +4,7 @@
 #include "../Assets/ArenaTextureName.h"
 #include "../Assets/TextureUtils.h"
 #include "../Game/Game.h"
+#include "../Game/SaveManager.h"
 #include "../Math/Rect.h"
 #include "../Rendering/ArenaRenderUtils.h"
 #include "../UI/TextAlignment.h"
@@ -28,23 +29,13 @@ std::string LoadSaveUiModel::getSavesPath(Game &game)
 
 std::vector<LoadSaveUiEntry> LoadSaveUiModel::getSaveEntries(Game &game)
 {
-	const std::string savesPath = LoadSaveUiModel::getSavesPath(game);
-	const std::string fullSavesPath = savesPath + LoadSaveUiModel::ArenaSaveNamesFilename;
-	if (!File::exists(fullSavesPath.c_str()))
-	{
-		DebugLogWarningFormat("No %s found in \"%s\".", LoadSaveUiModel::ArenaSaveNamesFilename.c_str(), savesPath.c_str());
-		return std::vector<LoadSaveUiEntry>();
-	}
-
-	const auto names = ArenaSave::loadNAMES(savesPath);
+	const std::vector<std::string> slotNames = SaveManager::readSlotNames(game);
 	std::vector<LoadSaveUiEntry> entries;
-	for (size_t i = 0; i < names->entries.size(); i++)
+	entries.reserve(slotNames.size());
+	for (const std::string &name : slotNames)
 	{
-		DebugAssertIndex(names->entries, i);
-		const ArenaTypes::Names::Entry &nameEntry = names->entries[i];
-
 		LoadSaveUiEntry entry;
-		entry.init(nameEntry.name.data());
+		entry.init(name);
 		entries.emplace_back(std::move(entry));
 	}
 

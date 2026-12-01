@@ -1,6 +1,10 @@
 #include "MainMenuUiMVC.h"
 #include "MainMenuUiState.h"
 #include "../Game/Game.h"
+
+#ifndef OTESA_ENABLE_QUICK_START
+#define OTESA_ENABLE_QUICK_START 1
+#endif
 #include "../Input/InputActionMapName.h"
 #include "../Input/InputActionName.h"
 #include "../Rendering/Renderer.h"
@@ -41,8 +45,8 @@ MainMenuUiState::MainMenuUiState()
 void MainMenuUiState::init(Game &game)
 {
 	this->game = &game;
-	this->testType = 0;
-	this->testIndex = 0;
+	this->testType = MainMenuUiModel::TestType_Interior;
+	this->testIndex = 2; // Mages' guild.
 	this->testIndex2 = 1;
 	this->testWeather = 0;
 }
@@ -61,9 +65,43 @@ void MainMenuUI::create(Game &game)
 	const UiContextDefinition &contextDef = uiLibrary.getDefinition(MainMenuUI::ContextName);
 	state.contextInstID = uiManager.createContext(contextDef, inputManager, textureManager, renderer);
 
+#if OTESA_ENABLE_QUICK_START
 	MainMenuUI::updateTypeTextBox();
 	MainMenuUI::updateNameTextBox();
 	MainMenuUI::updateWeatherTextBox();
+#else
+	static const char *quickStartElementNames[] =
+	{
+		"MainMenuTestButtonImage",
+		"MainMenuTestButtonTextBox",
+		"MainMenuTestButton",
+		"TestTypeArrowsImage",
+		"TestTypeTextBox",
+		"TestTypeUpButton",
+		"TestTypeDownButton",
+		"TestIndexArrowsImage",
+		"TestIndexTextBox",
+		"TestIndexUpButton",
+		"TestIndexDownButton",
+		"TestIndex2ArrowsImage",
+		"TestIndex2UpButton",
+		"TestIndex2DownButton",
+		"TestWeatherArrowsImage",
+		"TestWeatherTextBox",
+		"TestWeatherUpButton",
+		"TestWeatherDownButton",
+		"TestGameInputListener",
+	};
+
+	for (const char *elementName : quickStartElementNames)
+	{
+		const UiElementInstanceID elementInstID = uiManager.getElementByName(elementName);
+		if (elementInstID >= 0)
+		{
+			uiManager.setElementActive(elementInstID, false);
+		}
+	}
+#endif
 
 	// Unload game session in case we're returning from one.
 	SceneManager &sceneManager = game.sceneManager;
@@ -98,6 +136,10 @@ void MainMenuUI::destroy()
 
 void MainMenuUI::update(double dt)
 {
+#if !OTESA_ENABLE_QUICK_START
+	return;
+#endif
+
 	const MainMenuUiState &state = MainMenuUI::state;
 	Game &game = *state.game;
 	UiManager &uiManager = game.uiManager;
@@ -173,6 +215,10 @@ void MainMenuUI::onExitGameButtonSelected(MouseButtonType mouseButtonType)
 
 void MainMenuUI::onTestGameButtonSelected(MouseButtonType mouseButtonType)
 {
+#if !OTESA_ENABLE_QUICK_START
+	return;
+#endif
+
 	const MainMenuUiState &state = MainMenuUI::state;
 	Game &game = *state.game;
 

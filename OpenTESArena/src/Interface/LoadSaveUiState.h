@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "../UI/UiContext.h"
 #include "../UI/UiElement.h"
 #include "../UI/UiLibrary.h"
@@ -17,8 +19,11 @@ struct LoadSaveUiState
 	Game *game;
 	UiContextInstanceID contextInstID;
 	UiContextInstanceID popUpContextInstID;
+	UiContextInstanceID nameInputContextInstID;
 
 	LoadSaveType type;
+	int editingSlotIndex;
+	std::string editingSlotName;
 
 	LoadSaveUiState();
 

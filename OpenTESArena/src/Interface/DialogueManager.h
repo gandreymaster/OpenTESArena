@@ -10,6 +10,7 @@
 #include "components/utilities/Buffer.h"
 
 enum class ArenaMenuType;
+struct QuestRecord;
 
 // Each entry in the "Where is..." list box.
 struct DialogueDirectionsEntry
@@ -44,6 +45,10 @@ struct DialogueManager
 	EntityInstanceID entityInstID;
 	int dialogueGender; // 0: male, 1: female, 2: neutral
 	std::optional<CardinalDirectionName> dialogueDirection; // For NPCs giving directions.
+	bool useArtifactInformantTavern; // 0AB2 == 0: %nt expands to the artifact informant's tavern.
+	const QuestRecord *activeQuestRecord; // Active quest record for %tq, %fq, %qc, %da, %r, %nc.
+	std::string questNearbyMonsterName; // %qmn for one-time quest message 5A6h (05CA bit 200h).
+	std::string questPrisonerName; // 6DD4. Rescued prisoner name from seed.
 
 	DialogueManager();
 
@@ -61,6 +66,7 @@ struct DialogueManager
 	std::string getNearestEquipmentStoreName() const;
 	std::string getNearestTavernName() const;
 	std::string getNearestTempleName() const;
+	std::string getBuildingNameAtWorldVoxel(const WorldInt2 &worldVoxel) const;
 	int getOathsEntryKey() const;
 
 	const std::string &getTemplateDatEntryValueAtIndex(int entryKey, int index) const;

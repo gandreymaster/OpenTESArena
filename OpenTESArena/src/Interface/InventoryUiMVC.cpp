@@ -18,7 +18,7 @@ std::string InventoryUiModel::getItemText(int inventorySlotIndex, const ItemInve
 	DebugAssert(itemInst.isValid());
 
 	const ItemDefinition &itemDef = ItemLibrary::getInstance().getDefinition(itemInst.defID);
-	return String::format("%s", itemDef.getDisplayNameWithQty(itemInst.stackAmount).c_str());
+	return itemDef.getShownName(itemInst.identified, itemInst.stackAmount);
 }
 
 bool InventoryUiModel::isItemEquippableByClass(const ItemDefinition &itemDef, const CharacterClassDefinition &charClassDef)
@@ -65,7 +65,7 @@ Color InventoryUiView::getItemDisplayColor(int inventorySlotIndex, const Player 
 	const ItemDefinition &itemDef = ItemLibrary::getInstance().getDefinition(itemInst.defID);
 	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(player.charClassDefID);
 	const bool isItemEquippableByClass = InventoryUiModel::isItemEquippableByClass(itemDef, charClassDef);
-	const bool isItemIdentified = true; // @todo implement identifying
+	const bool isItemIdentified = itemInst.identified;
 
 	const bool isItemEquipped = itemInst.isEquipped;
 

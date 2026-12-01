@@ -9,11 +9,11 @@ namespace ArenaSoundName
 	constexpr char Bash[] = "BASH.VOC";
 	constexpr char BodyFall[] = "BODYFALL.VOC";
 	constexpr char Clank[] = "CLANK.VOC";
-	constexpr char EnemyHit[] = "EHIT.VOC";
+	constexpr char EnemyHit[] = "UHIT.VOC";
 	constexpr char FemaleDie[] = "FDIE.VOC";
 	constexpr char MaleDie[] = "MDIE.VOC";
 	constexpr char NHit[] = "NHIT.VOC";
-	constexpr char PlayerHit[] = "UHIT.VOC";
+	constexpr char PlayerHit[] = "EHIT.VOC";
 	constexpr char Swish[] = "SWISH.VOC";
 
 	// Crime.

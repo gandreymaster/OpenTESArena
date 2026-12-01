@@ -5,6 +5,8 @@
 LevelInfoDefinition::LevelInfoDefinition()
 {
 	this->ceilingScale = 0.0;
+	this->questPersonDefIDs[0] = -1;
+	this->questPersonDefIDs[1] = -1;
 }
 
 void LevelInfoDefinition::init(double ceilingScale)
@@ -150,6 +152,19 @@ const VoxelChasmDefinition &LevelInfoDefinition::getChasmDef(LevelVoxelChasmDefI
 double LevelInfoDefinition::getCeilingScale() const
 {
 	return this->ceilingScale;
+}
+
+LevelVoxelEntityDefID LevelInfoDefinition::getQuestPersonDefID(int sex) const
+{
+	return ((sex >= 0) && (sex < 2)) ? this->questPersonDefIDs[sex] : -1;
+}
+
+void LevelInfoDefinition::setQuestPersonDefID(int sex, LevelVoxelEntityDefID id)
+{
+	if ((sex >= 0) && (sex < 2))
+	{
+		this->questPersonDefIDs[sex] = id;
+	}
 }
 
 LevelVoxelShapeDefID LevelInfoDefinition::addVoxelShapeDef(VoxelShapeDefinition &&def)

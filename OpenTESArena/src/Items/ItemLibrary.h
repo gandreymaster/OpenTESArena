@@ -16,10 +16,14 @@ class ItemLibrary : public Singleton<ItemLibrary>
 {
 private:
 	std::vector<ItemDefinition> itemDefs;
+	int baseDefinitionCount = 0;
 public:
 	void init(const ExeData &exeData);
 
 	int getCount() const;
+	int getBaseCount() const;
+	ItemDefinitionID addDefinition(ItemDefinition &&itemDef);
+	ItemDefinitionID findOrAddDefinition(const ItemDefinition &itemDef);
 	const ItemDefinition &getDefinition(ItemDefinitionID id) const;
 	int getFirstDefinitionIndexIf(const ItemLibraryPredicate &predicate) const;
 	std::vector<ItemDefinitionID> getDefinitionIDsIf(const ItemLibraryPredicate &predicate) const;

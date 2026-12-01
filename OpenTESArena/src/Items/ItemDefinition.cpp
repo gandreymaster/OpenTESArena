@@ -2,6 +2,7 @@
 #include <cstring>
 
 #include "ItemDefinition.h"
+#include "ItemLibrary.h"
 
 #include "components/debug/Debug.h"
 #include "components/utilities/String.h"
@@ -127,6 +128,9 @@ void ArmorItemDefinition::initLeather(const char *name, ArenaArmorTypeID typeID,
 	this->armorClass = armorClass;
 	this->basePrice = basePrice;
 	this->plateMaterialDefID = -1;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
+	this->conditionCode = 0;
 }
 
 void ArmorItemDefinition::initChain(const char *name, ArenaArmorTypeID typeID, double weight, int armorClass, int basePrice)
@@ -138,6 +142,9 @@ void ArmorItemDefinition::initChain(const char *name, ArenaArmorTypeID typeID, d
 	this->armorClass = armorClass;
 	this->basePrice = basePrice;
 	this->plateMaterialDefID = -1;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
+	this->conditionCode = 0;
 }
 
 void ArmorItemDefinition::initPlate(const char *name, ArenaArmorTypeID typeID, double weight, int armorClass, int basePrice, ItemMaterialDefinitionID materialDefID)
@@ -149,14 +156,18 @@ void ArmorItemDefinition::initPlate(const char *name, ArenaArmorTypeID typeID, d
 	this->armorClass = armorClass;
 	this->basePrice = basePrice;
 	this->plateMaterialDefID = materialDefID;
+	this->conditionCode = 0;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
 }
 
-void ConsumableItemDefinition::init(const char *name, ArenaConsumableTypeID typeID, int basePrice, const char *unidentifiedName)
+void ConsumableItemDefinition::init(const char *name, ArenaConsumableTypeID typeID, int basePrice, const char *unidentifiedName, int spellID)
 {
 	std::snprintf(std::begin(this->name), std::size(this->name), "%s", name);
 	this->typeID = typeID;
 	this->basePrice = basePrice;
 	std::snprintf(std::begin(this->unidentifiedName), std::size(this->unidentifiedName), "%s", unidentifiedName);
+	this->spellID = spellID;
 }
 
 void GoldItemDefinition::init(const char *nameSingular, const char *namePlural)
@@ -178,6 +189,10 @@ void ShieldItemDefinition::init(const char *name, ArenaArmorTypeID armorTypeID, 
 	this->weight = weight;
 	this->armorClass = armorClass;
 	this->basePrice = basePrice;
+	this->conditionCode = 0;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
+	this->materialIndex = -1;
 }
 
 void TrinketItemDefinition::init(const char *name, ArenaTrinketTypeID typeID, int basePrice, const char *unidentifiedName, SpellID spellID)
@@ -187,6 +202,7 @@ void TrinketItemDefinition::init(const char *name, ArenaTrinketTypeID typeID, in
 	this->basePrice = basePrice;
 	std::snprintf(std::begin(this->unidentifiedName), std::size(this->unidentifiedName), "%s", unidentifiedName);
 	this->spellID = spellID;
+	this->charges = -1;
 }
 
 void WeaponItemDefinition::initMelee(const char *name, ArenaWeaponTypeID typeID, double weight, int basePrice, int damageMin, int damageMax,
@@ -203,6 +219,9 @@ void WeaponItemDefinition::initMelee(const char *name, ArenaWeaponTypeID typeID,
 	this->isRanged = false;
 	this->materialDefID = materialDefID;
 	this->weaponAnimDefID = weaponAnimDefID;
+	this->conditionCode = 0;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
 }
 
 void WeaponItemDefinition::initRanged(const char *name, ArenaWeaponTypeID typeID, double weight, int basePrice, int damageMin, int damageMax,
@@ -218,6 +237,9 @@ void WeaponItemDefinition::initRanged(const char *name, ArenaWeaponTypeID typeID
 	this->isRanged = true;
 	this->materialDefID = materialDefID;
 	this->weaponAnimDefID = weaponAnimDefID;
+	this->conditionCode = 0;
+	this->enchantAttribute = -1;
+	this->enchantSpell = -1;
 }
 
 ArtifactItemDefinition::ArtifactItemDefinition()
@@ -277,6 +299,115 @@ std::string ItemDefinition::getDisplayNameWithQty(int stackAmount) const
 	default:
 		DebugUnhandledReturnMsg(std::string, std::to_string(static_cast<int>(this->type)));
 	}
+}
+
+namespace
+{
+	const char *PlainGearName(const ItemDefinition &itemDef)
+	{
+		const ItemLibrary &library = ItemLibrary::getInstance();
+		const int count = library.getCount();
+		if (itemDef.type == ItemType::Weapon)
+		{
+			const bool enchanted = (itemDef.weapon.materialDefID >= 0) || (itemDef.weapon.enchantAttribute >= 0) || (itemDef.weapon.enchantSpell >= 0);
+			if (!enchanted)
+			{
+				return nullptr;
+			}
+
+			for (int i = 0; i < count; i++)
+			{
+				const ItemDefinition &other = library.getDefinition(i);
+				if ((other.type == ItemType::Weapon) && (other.weapon.typeID == itemDef.weapon.typeID) && (other.weapon.materialDefID < 0) &&
+					(other.weapon.enchantAttribute < 0) && (other.weapon.enchantSpell < 0))
+				{
+					return other.weapon.name;
+				}
+			}
+		}
+		else if (itemDef.type == ItemType::Armor)
+		{
+			const bool enchanted = (itemDef.armor.plateMaterialDefID >= 0) || (itemDef.armor.enchantAttribute >= 0) || (itemDef.armor.enchantSpell >= 0);
+			if (!enchanted)
+			{
+				return nullptr;
+			}
+
+			for (int i = 0; i < count; i++)
+			{
+				const ItemDefinition &other = library.getDefinition(i);
+				if ((other.type == ItemType::Armor) && (other.armor.typeID == itemDef.armor.typeID) && (other.armor.materialType == ArenaArmorMaterialType::Plate) &&
+					(other.armor.plateMaterialDefID < 0) && (other.armor.enchantAttribute < 0) && (other.armor.enchantSpell < 0))
+				{
+					return other.armor.name;
+				}
+			}
+		}
+		else if (itemDef.type == ItemType::Shield)
+		{
+			const bool enchanted = (itemDef.shield.materialIndex >= 0) || (itemDef.shield.enchantAttribute >= 0) || (itemDef.shield.enchantSpell >= 0);
+			if (!enchanted)
+			{
+				return nullptr;
+			}
+
+			for (int i = 0; i < count; i++)
+			{
+				const ItemDefinition &other = library.getDefinition(i);
+				if ((other.type == ItemType::Shield) && (other.shield.armorTypeID == itemDef.shield.armorTypeID) && (other.shield.materialIndex < 0) &&
+					(other.shield.enchantAttribute < 0) && (other.shield.enchantSpell < 0))
+				{
+					return other.shield.name;
+				}
+			}
+		}
+
+		return nullptr;
+	}
+}
+
+std::string ItemDefinition::getShownName(bool identified, int stackAmount) const
+{
+	if (!identified)
+	{
+		switch (this->type)
+		{
+		case ItemType::Accessory:
+			if (this->accessory.unidentifiedName[0] != '\0')
+			{
+				return this->accessory.unidentifiedName;
+			}
+			break;
+		case ItemType::Consumable:
+			if (this->consumable.unidentifiedName[0] != '\0')
+			{
+				return String::format("%s (%d)", this->consumable.unidentifiedName, stackAmount);
+			}
+			break;
+		case ItemType::Trinket:
+			if (this->trinket.unidentifiedName[0] != '\0')
+			{
+				return this->trinket.unidentifiedName;
+			}
+			break;
+		case ItemType::Weapon:
+		case ItemType::Armor:
+		case ItemType::Shield:
+		{
+			// 1194:7390. An enchanted weapon or armor that is not yet identified uses the plain type name.
+			const char *plainName = PlainGearName(*this);
+			if (plainName != nullptr)
+			{
+				return plainName;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	return this->getDisplayNameWithQty(stackAmount);
 }
 
 std::string ItemDefinition::getDisplayNameWithoutQty() const

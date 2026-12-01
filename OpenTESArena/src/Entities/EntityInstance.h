@@ -41,6 +41,8 @@ struct EntityInstance
 	int transformHeapIndex;
 	int transformIndex;
 	bool isQueuedForDestroy;
+	bool hasLevelPlacementVoxel; // World XZ from level INF placement (enemies, piles, etc.).
+	WorldInt2 levelPlacementVoxelXZ;
 
 	EntityInstance();
 

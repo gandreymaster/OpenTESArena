@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <tuple>
 
 #include "Game.h"
@@ -17,10 +18,12 @@
 #include "../Audio/MusicLibrary.h"
 #include "../Combat/CombatLogic.h"
 #include "../Entities/ArenaEntityUtils.h"
+#include "../Entities/EntityChunkManager.h"
 #include "../Entities/EntityDefinitionLibrary.h"
 #include "../Interface/GameWorldUiMVC.h"
 #include "../Interface/GameWorldUiState.h"
 #include "../Interface/LevelUpUiState.h"
+#include "../Items/ItemLibrary.h"
 #include "../Math/Constants.h"
 #include "../Player/Player.h"
 #include "../Player/PlayerLogic.h"
@@ -28,6 +31,8 @@
 #include "../Rendering/Renderer.h"
 #include "../Rendering/RendererUtils.h"
 #include "../Sky/SkyUtils.h"
+#include "../Spells/SpellCast.h"
+#include "../Stats/ArenaStatUtils.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../Stats/CharacterRaceLibrary.h"
 #include "../Time/ArenaClockUtils.h"
@@ -211,6 +216,7 @@ void CampingState::clear()
 	this->manualHoursRemaining = 0;
 	this->isCampingUntilHealed = false;
 	this->untilHealedHoursAccumulated = 0;
+	this->elapsedGameSeconds = 0.0;
 	this->secondsUntilNextRecoveryTick = 0.0;
 }
 
@@ -221,11 +227,31 @@ TavernRentedRoomState::TavernRentedRoomState()
 
 bool TavernRentedRoomState::hasTimeRemaining() const
 {
-	return /*!this->interiorName.empty() &&*/ (this->roomType >= 0) && (this->remainingSeconds > 0.0);
+	return (this->roomType >= 0) && (this->remainingSeconds > 0.0);
 }
 
-void TavernRentedRoomState::setRentedRoom(int roomType, int hours)
+bool TavernRentedRoomState::matchesLocation(int provinceDefID, int locationIndex, int doorVoxelOffset) const
 {
+	if (!this->hasTimeRemaining())
+	{
+		return false;
+	}
+
+	if ((this->provinceDefID < 0) || (this->locationIndex < 0))
+	{
+		return true; // Backward compatibility for older saves without bound tavern coordinates.
+	}
+
+	return (this->provinceDefID == provinceDefID) &&
+		(this->locationIndex == locationIndex) &&
+		(this->doorVoxelOffset == doorVoxelOffset);
+}
+
+void TavernRentedRoomState::setRentedRoom(int roomType, int hours, int provinceDefID, int locationIndex, int doorVoxelOffset)
+{
+	this->provinceDefID = provinceDefID;
+	this->locationIndex = locationIndex;
+	this->doorVoxelOffset = doorVoxelOffset;
 	this->roomType = roomType;
 	this->remainingSeconds = hours * 60.0 * 60.0;
 }
@@ -245,7 +271,9 @@ void TavernRentedRoomState::update(double dt)
 
 void TavernRentedRoomState::clear()
 {
-	//this->interiorName.clear();
+	this->provinceDefID = -1;
+	this->locationIndex = -1;
+	this->doorVoxelOffset = -1;
 	this->roomType = -1;
 	this->remainingSeconds = 0.0;
 }
@@ -265,6 +293,42 @@ void MapExteriorSavedGenInfo::clear()
 	this->mapType = static_cast<MapType>(-1);
 }
 
+LevelStateKey::LevelStateKey()
+{
+	this->provinceDefID = -1;
+	this->locationIndex = -1;
+	this->isFinalDungeon = false;
+	this->levelIndex = -1;
+}
+
+bool LevelStateKey::operator==(const LevelStateKey &other) const
+{
+	return (this->provinceDefID == other.provinceDefID) &&
+		(this->locationIndex == other.locationIndex) &&
+		(this->isFinalDungeon == other.isFinalDungeon) &&
+		(this->levelIndex == other.levelIndex);
+}
+
+PendingLoadedGameState::PendingLoadedGameState()
+{
+	this->clear();
+}
+
+void PendingLoadedGameState::clear()
+{
+	this->active = false;
+	this->activeLevelIndex = 0;
+	this->playerFeetPosition = WorldDouble3::Zero;
+	this->playerAngleX = 0.0;
+	this->playerAngleY = 0.0;
+	this->hasPrevMapReturn = false;
+	this->prevMapType = static_cast<MapType>(-1);
+	this->prevMapReturnCoord = CoordInt3();
+	this->automapDirections.clear();
+	this->automapNotes.clear();
+	this->fogChunks.clear();
+}
+
 GameState::WorldMapLocationIDs::WorldMapLocationIDs(ProvinceDefinitionID provinceDefID, int locationID)
 {
 	this->provinceDefID = provinceDefID;
@@ -280,6 +344,7 @@ GameState::GameState()
 	this->nextLevelIndex = -1;
 
 	this->isLevelTransitionCalculationPending = false;
+	this->pendingRiddleCoord = std::nullopt;
 
 	this->clearSession();
 }
@@ -297,35 +362,18 @@ void GameState::init(ArenaRandom &random)
 	const ProvinceLibrary &provinceLibrary = ProvinceLibrary::getInstance();
 	this->worldMapInst.init(provinceLibrary);
 
-	// @temp: set main quest dungeons visible for testing.
-	for (ProvinceInstance &provinceInst : this->worldMapInst.provinces)
-	{
-		const ProvinceDefinition &provinceDef = provinceLibrary.getDefinition(provinceInst.provinceDefID);
-		const int locationCount = static_cast<int>(provinceDef.locations.size());
-
-		for (int locationIndex = 0; locationIndex < locationCount; locationIndex++)
-		{
-			LocationInstance &locationInst = provinceInst.locations[locationIndex];
-			const LocationDefinition &locationDef = provinceDef.locations[locationInst.locationDefIndex];
-			const std::string &locationName = locationInst.getName(locationDef);
-
-			const bool isMainQuestDungeon = locationDef.type == LocationDefinitionType::MainQuestDungeon;
-			const bool isStartDungeon = isMainQuestDungeon && (locationDef.mainQuest.type == LocationMainQuestDungeonDefinitionType::Start);
-			const bool shouldSetVisible = (locationName.size() > 0) && isMainQuestDungeon && !isStartDungeon && !locationInst.visible;
-
-			if (shouldSetVisible)
-			{
-				locationInst.visible = true;
-			}
-		}
-	}
-
 	// Do initial weather update (to set each value to a valid state).
 	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 	this->updateWeatherList(random, exeData);
 
 	this->date = Date();
+	this->clock.clear();
 	this->weatherInst = WeatherInstance();
+	this->levelStates.clear();
+	this->shopVisits.clear();
+	this->pendingLoadedState.clear();
+	SpellCast::clearPendingAim();
+	GameWorldUI::clearSessionState();
 }
 
 void GameState::clearSession()
@@ -333,6 +381,7 @@ void GameState::clearSession()
 	// @todo: this function doesn't clear everything, i.e. weather state. Might want to revise later.
 
 	this->isLevelTransitionCalculationPending = false;
+	this->pendingRiddleCoord = std::nullopt;
 
 	// Don't have to clear on-screen text box durations.
 	this->provinceDefID = -1;
@@ -349,6 +398,11 @@ void GameState::clearSession()
 	this->tavernRentedRoomState.clear();
 	this->automapDirectionsDetailEntries.clear();
 	this->automapNoteEntries.clear();
+	this->levelStates.clear();
+	this->shopVisits.clear();
+	this->pendingLoadedState.clear();
+	SpellCast::clearPendingAim();
+	GameWorldUI::clearSessionState();
 }
 
 bool GameState::hasPendingLevelIndexChange() const
@@ -435,6 +489,13 @@ void GameState::queueMapDefPop(Game &game)
 	{
 		DebugLogWarning("Expected previous map return coord to be set.");
 		return;
+	}
+
+	// 1194:D55F from 0000:44BD. Leaving a building with a piece sought and its person answered yes readies the piece (0F7C).
+	Player &player = game.player;
+	if (player.staffDreamPending && player.staffAgreed)
+	{
+		player.staffReady = true;
 	}
 
 	const int currentDay = this->date.getDay();
@@ -525,6 +586,509 @@ void GameState::clearLevelTransitionCalculation()
 	this->isLevelTransitionCalculationPending = false;
 	this->levelTransitionCalculationPlayerCoord = CoordInt3();
 	this->levelTransitionCalculationTransitionCoord = CoordInt3();
+}
+
+bool GameState::hasPendingRiddleTrigger() const
+{
+	return this->pendingRiddleCoord.has_value();
+}
+
+const CoordInt3 &GameState::getPendingRiddleCoord() const
+{
+	DebugAssert(this->pendingRiddleCoord.has_value());
+	return *this->pendingRiddleCoord;
+}
+
+void GameState::queuePendingRiddleTrigger(const CoordInt3 &riddleCoord)
+{
+	if (!this->pendingRiddleCoord.has_value())
+	{
+		this->pendingRiddleCoord = riddleCoord;
+	}
+}
+
+void GameState::clearPendingRiddleTrigger()
+{
+	this->pendingRiddleCoord = std::nullopt;
+}
+
+bool GameState::tryMakeActiveLevelStateKey(LevelStateKey *outKey) const
+{
+	if (!this->isActiveMapValid() || (this->activeMapDef.getMapType() != MapType::Interior))
+	{
+		return false;
+	}
+
+	const MapType mapType = this->activeMapDef.getMapType();
+	if (mapType == MapType::Wilderness || mapType == MapType::City)
+	{
+		outKey->provinceDefID = this->provinceDefID;
+		outKey->locationIndex = this->locationIndex;
+		outKey->isFinalDungeon = false;
+		outKey->levelIndex = -1;
+		return true;
+	}
+
+	if (mapType != MapType::Interior)
+	{
+		return false;
+	}
+
+	const MapDefinitionInterior &interiorDef = this->activeMapDef.getSubDefinition().interior;
+	const ArenaInteriorType interiorType = interiorDef.interiorType;
+	if ((interiorType == ArenaInteriorType::Tavern) ||
+		(interiorType == ArenaInteriorType::Temple) ||
+		(interiorType == ArenaInteriorType::Equipment))
+	{
+		return false;
+	}
+
+	outKey->provinceDefID = this->provinceDefID;
+	outKey->locationIndex = this->locationIndex;
+	outKey->isFinalDungeon = interiorDef.isFinalDungeon;
+	outKey->levelIndex = this->activeLevelIndex;
+	return true;
+}
+
+LevelStateRecord *GameState::findOrAddActiveLevelState()
+{
+	LevelStateKey key;
+	if (!this->tryMakeActiveLevelStateKey(&key))
+	{
+		return nullptr;
+	}
+
+	for (LevelStateRecord &record : this->levelStates)
+	{
+		if (record.key == key)
+		{
+			return &record;
+		}
+	}
+
+	LevelStateRecord newRecord;
+	newRecord.key = key;
+	this->levelStates.emplace_back(std::move(newRecord));
+	return &this->levelStates.back();
+}
+
+static void AppendUniqueWorldVoxel(std::vector<WorldInt3> &list, const WorldInt3 &voxel)
+{
+	if (std::find(list.begin(), list.end(), voxel) == list.end())
+	{
+		list.emplace_back(voxel);
+	}
+}
+
+void GameState::recordActiveLevelTrigger(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		AppendUniqueWorldVoxel(record->triggeredVoxels, VoxelUtils::coordToWorldVoxel(coord));
+	}
+}
+
+void GameState::recordActiveLevelRemovedKey(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		AppendUniqueWorldVoxel(record->removedKeys, VoxelUtils::coordToWorldVoxel(coord));
+	}
+}
+
+void GameState::recordActiveLevelUnlockedLock(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		AppendUniqueWorldVoxel(record->unlockedLocks, worldVoxel);
+		AppendUniqueWorldVoxel(record->triggeredVoxels, worldVoxel);
+	}
+}
+
+void GameState::recordActiveLevelClearedWall(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		AppendUniqueWorldVoxel(record->clearedWalls, worldVoxel);
+		AppendUniqueWorldVoxel(record->unlockedLocks, worldVoxel);
+	}
+}
+
+void GameState::recordActiveLevelTakenQuestItem(const WorldInt3 &worldVoxel)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		AppendUniqueWorldVoxel(record->takenQuestItems, worldVoxel);
+	}
+}
+
+namespace
+{
+	static bool ShouldPersistEntityRemoval(const EntityDefinition &entityDef)
+	{
+		if (entityDef.type == EntityDefinitionType::Enemy)
+		{
+			return true;
+		}
+
+		if (entityDef.type == EntityDefinitionType::Container)
+		{
+			return entityDef.container.type == ContainerEntityDefinitionType::Pile;
+		}
+
+		if (entityDef.type == EntityDefinitionType::Item)
+		{
+			const ItemEntityDefinitionType itemType = entityDef.item.type;
+			return (itemType != ItemEntityDefinitionType::Key) && (itemType != ItemEntityDefinitionType::QuestItem);
+		}
+
+		return false;
+	}
+
+	static bool EntityMatchesRemovedVoxel(const WorldInt3 &entityVoxel, const WorldInt3 &removedVoxel)
+	{
+		return (entityVoxel.x == removedVoxel.x) && (entityVoxel.z == removedVoxel.z);
+	}
+}
+
+void GameState::recordActiveLevelRemovedEntity(const WorldInt3 &worldVoxel)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		AppendUniqueWorldVoxel(record->removedGroundEntities, worldVoxel);
+	}
+}
+
+void GameState::recordPendingDestroyedEntities(Game &game)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record == nullptr)
+	{
+		return;
+	}
+
+	const double ceilingScale = this->getActiveCeilingScale();
+	EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
+	for (const EntityInstanceID entityInstID : entityChunkManager.getPendingDestroyEntityIDs())
+	{
+		const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+		const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
+		if (!ShouldPersistEntityRemoval(entityDef))
+		{
+			continue;
+		}
+
+		AppendUniqueWorldVoxel(record->removedGroundEntities, entityChunkManager.getEntityRemovalVoxel(entityInst, ceilingScale));
+	}
+}
+
+std::vector<ShopVisitStock> &GameState::getShopVisits()
+{
+	return this->shopVisits;
+}
+
+void GameState::snapshotActiveLevelRemovedEntities(const Game &game)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record == nullptr)
+	{
+		return;
+	}
+
+	const double ceilingScale = this->getActiveCeilingScale();
+	const EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
+	for (const EntityInstance &entityInst : entityChunkManager.entities.values)
+	{
+		if (!entityInst.canBeKilledInCombat() || !entityChunkManager.isEntityInDeathState(entityInst.instanceID))
+		{
+			continue;
+		}
+
+		AppendUniqueWorldVoxel(record->removedGroundEntities, entityChunkManager.getEntityRemovalVoxel(entityInst, ceilingScale));
+	}
+}
+
+void GameState::snapshotActiveLevelAutomap(const Game &game)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record == nullptr)
+	{
+		return;
+	}
+
+	this->snapshotActiveLevelRemovedEntities(game);
+	record->automapNotes = this->automapNoteEntries;
+	record->fogChunks.clear();
+
+	const VoxelChunkManager &voxelChunkManager = game.sceneManager.voxelChunkManager;
+	const int chunkCount = voxelChunkManager.getChunkCount();
+	record->fogChunks.reserve(chunkCount);
+	for (int ci = 0; ci < chunkCount; ci++)
+	{
+		const VoxelChunk &chunk = voxelChunkManager.getChunkAtIndex(ci);
+		const int width = chunk.fogOfWar.getWidth();
+		const int depth = chunk.fogOfWar.getHeight();
+		if ((width <= 0) || (depth <= 0))
+		{
+			continue;
+		}
+
+		SavedFogChunk fc;
+		fc.chunkPos = chunk.position;
+		fc.width = width;
+		fc.depth = depth;
+		fc.fogBytes.resize(static_cast<size_t>(width) * static_cast<size_t>(depth));
+		for (int z = 0; z < depth; z++)
+		{
+			for (int x = 0; x < width; x++)
+			{
+				const double fog = std::clamp(chunk.fogOfWar.get(x, z), 0.0, 1.0);
+				fc.fogBytes[x + (z * width)] = static_cast<uint8_t>(std::lround(fog * 255.0));
+			}
+		}
+		record->fogChunks.emplace_back(std::move(fc));
+	}
+}
+
+void GameState::applyActiveLevelState(Game &game)
+{
+	LevelStateKey key;
+	if (!this->tryMakeActiveLevelStateKey(&key))
+	{
+		return;
+	}
+
+	const LevelStateRecord *foundRecord = nullptr;
+	for (const LevelStateRecord &record : this->levelStates)
+	{
+		if (record.key == key)
+		{
+			foundRecord = &record;
+			break;
+		}
+	}
+
+	if (foundRecord == nullptr)
+	{
+		return;
+	}
+
+	SceneManager &sceneManager = game.sceneManager;
+	VoxelChunkManager &voxelChunkManager = sceneManager.voxelChunkManager;
+	EntityChunkManager &entityChunkManager = sceneManager.entityChunkManager;
+	const double ceilingScale = this->getActiveCeilingScale();
+	bool anyVoxelChanged = false;
+
+	for (const WorldInt3 &worldVoxel : foundRecord->triggeredVoxels)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		int existingIndex;
+		if (!chunk->tryGetTriggerInstIndex(coord.voxel.x, coord.voxel.y, coord.voxel.z, &existingIndex))
+		{
+			VoxelTriggerInstance inst;
+			inst.init(coord.voxel.x, coord.voxel.y, coord.voxel.z);
+			chunk->triggerInsts.emplace_back(std::move(inst));
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->unlockedLocks)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		chunk->lockDefIndices.erase(coord.voxel);
+		int existingIndex;
+		if (!chunk->tryGetTriggerInstIndex(coord.voxel.x, coord.voxel.y, coord.voxel.z, &existingIndex))
+		{
+			VoxelTriggerInstance inst;
+			inst.init(coord.voxel.x, coord.voxel.y, coord.voxel.z);
+			chunk->triggerInsts.emplace_back(std::move(inst));
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->clearedWalls)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		const VoxelInt3 &v = coord.voxel;
+		if (!chunk->isValidVoxel(v.x, v.y, v.z))
+		{
+			continue;
+		}
+
+		chunk->setShapeDefID(v.x, v.y, v.z, VoxelChunk::AIR_SHAPE_DEF_ID);
+		chunk->setTextureDefID(v.x, v.y, v.z, VoxelChunk::AIR_TEXTURE_DEF_ID);
+		chunk->setShadingDefID(v.x, v.y, v.z, VoxelChunk::AIR_SHADING_DEF_ID);
+		chunk->setTraitsDefID(v.x, v.y, v.z, VoxelChunk::AIR_TRAITS_DEF_ID);
+		chunk->transitionDefIndices.erase(v);
+		chunk->triggerDefIndices.erase(v);
+		chunk->lockDefIndices.erase(v);
+		chunk->buildingNameIndices.erase(v);
+		chunk->doorDefIndices.erase(v);
+		chunk->chasmDefIndices.erase(v);
+		chunk->setFaceActivationDirty(v.x, v.y, v.z);
+
+		const VoxelInt3 adjacentVoxels[] =
+		{
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitZ),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitZ)
+		};
+
+		for (const VoxelInt3 &adj : adjacentVoxels)
+		{
+			if (chunk->isValidVoxel(adj.x, adj.y, adj.z))
+			{
+				chunk->setFaceActivationDirty(adj.x, adj.y, adj.z);
+			}
+		}
+
+		anyVoxelChanged = true;
+	}
+
+	std::vector<std::pair<EntityInstanceID, ChunkInt2>> entitiesToDestroy;
+	for (const WorldInt3 &worldVoxel : foundRecord->removedKeys)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *voxelChunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (voxelChunk != nullptr)
+		{
+			voxelChunk->triggerDefIndices.erase(coord.voxel);
+		}
+
+		const EntityChunk *entityChunk = entityChunkManager.findChunkAtPosition(coord.chunk);
+		if (entityChunk != nullptr)
+		{
+			for (const EntityInstanceID entityInstID : entityChunk->entityIDs)
+			{
+				const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+				const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
+				if ((entityDef.type == EntityDefinitionType::Item) && (entityDef.item.type == ItemEntityDefinitionType::Key))
+				{
+					const WorldDouble3 entityPos = entityChunkManager.positions.get(entityInst.positionID);
+					const WorldInt3 entityVoxel = VoxelUtils::pointToVoxel(entityPos, ceilingScale);
+					if ((entityVoxel.x == worldVoxel.x) && (entityVoxel.z == worldVoxel.z))
+					{
+						entitiesToDestroy.emplace_back(entityInstID, entityChunk->position);
+					}
+				}
+			}
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->takenQuestItems)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		const EntityChunk *entityChunk = entityChunkManager.findChunkAtPosition(coord.chunk);
+		if (entityChunk != nullptr)
+		{
+			for (const EntityInstanceID entityInstID : entityChunk->entityIDs)
+			{
+				const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+				const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
+				if ((entityDef.type == EntityDefinitionType::Item) && (entityDef.item.type == ItemEntityDefinitionType::QuestItem))
+				{
+					const WorldDouble3 entityPos = entityChunkManager.positions.get(entityInst.positionID);
+					const WorldInt3 entityVoxel = VoxelUtils::pointToVoxel(entityPos, ceilingScale);
+					if ((entityVoxel.x == worldVoxel.x) && (entityVoxel.z == worldVoxel.z))
+					{
+						entitiesToDestroy.emplace_back(entityInstID, entityChunk->position);
+					}
+				}
+			}
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->removedGroundEntities)
+	{
+		for (const EntityInstance &entityInst : entityChunkManager.entities.values)
+		{
+			if (entityInst.isQueuedForDestroy)
+			{
+				continue;
+			}
+
+			const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
+			if (!ShouldPersistEntityRemoval(entityDef))
+			{
+				continue;
+			}
+
+			const WorldInt3 entityVoxel = entityChunkManager.getEntityRemovalVoxel(entityInst, ceilingScale);
+			if (!EntityMatchesRemovedVoxel(entityVoxel, worldVoxel))
+			{
+				continue;
+			}
+
+			const WorldDouble3 entityPos = entityChunkManager.positions.get(entityInst.positionID);
+			const ChunkInt2 entityChunkPos = VoxelUtils::worldPointToChunk(entityPos);
+			entitiesToDestroy.emplace_back(entityInst.instanceID, entityChunkPos);
+		}
+	}
+
+	for (const auto &pair : entitiesToDestroy)
+	{
+		entityChunkManager.queueEntityDestroy(pair.first, &pair.second);
+	}
+
+	if (!foundRecord->fogChunks.empty())
+	{
+		for (const SavedFogChunk &savedFog : foundRecord->fogChunks)
+		{
+			VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(savedFog.chunkPos);
+			if ((chunk != nullptr) && (chunk->fogOfWar.getWidth() == savedFog.width) && (chunk->fogOfWar.getHeight() == savedFog.depth) &&
+				(static_cast<int>(savedFog.fogBytes.size()) == savedFog.width * savedFog.depth))
+			{
+				for (int z = 0; z < savedFog.depth; z++)
+				{
+					for (int x = 0; x < savedFog.width; x++)
+					{
+						chunk->fogOfWar.set(x, z, static_cast<double>(savedFog.fogBytes[x + (z * savedFog.width)]) / 255.0);
+					}
+				}
+			}
+		}
+	}
+
+	if (!foundRecord->automapNotes.empty() && this->automapNoteEntries.empty())
+	{
+		this->automapNoteEntries = foundRecord->automapNotes;
+	}
+
+	if (anyVoxelChanged)
+	{
+		const Span<const ChunkInt2> activeChunkPositions = sceneManager.chunkManager.getActiveChunkPositions();
+		const Span<const ChunkInt2> emptyChunkPositions;
+		sceneManager.voxelBoxCombineChunkManager.update(activeChunkPositions, emptyChunkPositions, voxelChunkManager);
+		sceneManager.voxelFaceEnableChunkManager.update(activeChunkPositions, emptyChunkPositions, voxelChunkManager);
+		sceneManager.voxelFaceCombineChunkManager.update(activeChunkPositions, emptyChunkPositions, voxelChunkManager, sceneManager.voxelFaceEnableChunkManager);
+	}
 }
 
 MapType GameState::getActiveMapType() const
@@ -630,6 +1194,11 @@ WorldMapInstance &GameState::getWorldMapInstance()
 	return this->worldMapInst;
 }
 
+ProvinceDefinitionID GameState::getProvinceDefID() const
+{
+	return this->provinceDefID;
+}
+
 const ProvinceDefinition &GameState::getProvinceDefinition() const
 {
 	return ProvinceLibrary::getInstance().getDefinition(this->provinceDefID);
@@ -713,6 +1282,13 @@ const Clock &GameState::getClock() const
 	return this->clock;
 }
 
+uint32_t GameState::getArenaMinutes() const
+{
+	const int64_t days = (static_cast<int64_t>(this->date.getYear()) - 1) * 360 + static_cast<int64_t>(this->date.getMonth()) * 30 + this->date.getDay();
+	const int64_t minutes = (days * 1440) + (static_cast<int64_t>(this->clock.hours) * 60) + this->clock.minutes;
+	return static_cast<uint32_t>(minutes);
+}
+
 double GameState::getDayPercent() const
 {
 	return this->clock.getDayPercent();
@@ -772,6 +1348,7 @@ void GameState::clearMaps()
 	this->nextJingleMusicFunc = SceneChangeMusicFunc();
 	this->combatResults.clear();
 	this->queuedEntityInitInfos.clear();
+	this->pendingRiddleCoord = std::nullopt;
 	this->guardSpawnState.clearQueue();
 }
 
@@ -854,12 +1431,23 @@ bool GameState::canUseTavernRentedRoomForCamping() const
 		return false;
 	}
 
-	return this->tavernRentedRoomState.hasTimeRemaining();
+	const int doorOffset = mapDefInterior.doorVoxelOffset.has_value() ? static_cast<int>(*mapDefInterior.doorVoxelOffset) : -1;
+	return this->tavernRentedRoomState.matchesLocation(this->provinceDefID, this->locationIndex, doorOffset);
 }
 
 void GameState::setTavernRentedRoom(int roomType, int hours)
 {
-	this->tavernRentedRoomState.setRentedRoom(roomType, hours);
+	int doorOffset = -1;
+	if (this->getActiveMapType() == MapType::Interior)
+	{
+		const MapDefinitionInterior &mapDefInterior = this->activeMapDef.getSubDefinition().interior;
+		if (mapDefInterior.doorVoxelOffset.has_value())
+		{
+			doorOffset = static_cast<int>(*mapDefInterior.doorVoxelOffset);
+		}
+	}
+
+	this->tavernRentedRoomState.setRentedRoom(roomType, hours, this->provinceDefID, this->locationIndex, doorOffset);
 }
 
 void GameState::clearTavernRentedRoomState()
@@ -912,29 +1500,41 @@ int GameState::spawnEncounterEnemies(Game &game, const EntityEncounterSpawnInfo 
 	int actualSpawnCount = 0;
 	for (int i = 0; i < spawnInfo.count; i++)
 	{
-		const ArenaEntitySpawnPoint spawnPositionArenaUnits = ArenaEntityUtils::findRandomSpawnLocationAroundPlayer(originalPlayerPositionArenaUnitsX, originalPlayerPositionArenaUnitsZ, arenaRandom);
-		const OriginalInt2 playerToSpawnOriginalVoxel(
-			(spawnPositionArenaUnits.x - originalPlayerPositionArenaUnitsX) / 128,
-			(spawnPositionArenaUnits.z - originalPlayerPositionArenaUnitsZ) / 128);
-		const OriginalInt2 spawnOriginalVoxel(
-			playerFeetVoxelOriginalXZ.x + playerToSpawnOriginalVoxel.x,
-			playerFeetVoxelOriginalXZ.y + playerToSpawnOriginalVoxel.y);
-		const WorldInt2 spawnWorldVoxelXZ = VoxelUtils::originalVoxelToWorldVoxel(spawnOriginalVoxel);
-		const WorldInt3 spawnWorldVoxel(spawnWorldVoxelXZ.x, 1, spawnWorldVoxelXZ.y);
-		const CoordInt3 spawnVoxelCoord = VoxelUtils::worldVoxelToCoord(spawnWorldVoxel);
-		const VoxelChunk *spawnVoxelChunk = voxelChunkManager.findChunkAtPosition(spawnVoxelCoord.chunk);
-		if (spawnVoxelChunk == nullptr)
+		bool foundValidSpawnVoxel = false;
+		WorldInt2 spawnWorldVoxelXZ;
+		for (int attempt = 0; attempt < 16; attempt++)
 		{
-			continue;
+			const ArenaEntitySpawnPoint spawnPositionArenaUnits = ArenaEntityUtils::findRandomSpawnLocationAroundPlayer(originalPlayerPositionArenaUnitsX, originalPlayerPositionArenaUnitsZ, arenaRandom);
+			const OriginalInt2 playerToSpawnOriginalVoxel(
+				(spawnPositionArenaUnits.x - originalPlayerPositionArenaUnitsX) / 128,
+				(spawnPositionArenaUnits.z - originalPlayerPositionArenaUnitsZ) / 128);
+			const OriginalInt2 spawnOriginalVoxel(
+				playerFeetVoxelOriginalXZ.x + playerToSpawnOriginalVoxel.x,
+				playerFeetVoxelOriginalXZ.y + playerToSpawnOriginalVoxel.y);
+			const WorldInt2 candidateWorldVoxelXZ = VoxelUtils::originalVoxelToWorldVoxel(spawnOriginalVoxel);
+			const WorldInt3 candidateWorldVoxel(candidateWorldVoxelXZ.x, 1, candidateWorldVoxelXZ.y);
+			const CoordInt3 candidateVoxelCoord = VoxelUtils::worldVoxelToCoord(candidateWorldVoxel);
+			const VoxelChunk *candidateVoxelChunk = voxelChunkManager.findChunkAtPosition(candidateVoxelCoord.chunk);
+			if (candidateVoxelChunk == nullptr)
+			{
+				continue;
+			}
+
+			const VoxelInt3 candidateVoxel = candidateVoxelCoord.voxel;
+			const VoxelShapeDefID candidateVoxelShapeDefID = candidateVoxelChunk->shapeDefIDs.get(candidateVoxel.x, 1, candidateVoxel.z);
+			const VoxelTraitsDefID candidateFloorVoxelTraitsDefID = candidateVoxelChunk->traitsDefIDs.get(candidateVoxel.x, 0, candidateVoxel.z);
+			const VoxelShapeDefinition &candidateVoxelShapeDef = candidateVoxelChunk->shapeDefs[candidateVoxelShapeDefID];
+			const VoxelTraitsDefinition &candidateFloorVoxelTraitsDef = candidateVoxelChunk->traitsDefs[candidateFloorVoxelTraitsDefID];
+			const bool isCandidateValid = candidateVoxelShapeDef.mesh.isEmpty() && (candidateFloorVoxelTraitsDef.type == ArenaVoxelType::Floor);
+			if (isCandidateValid)
+			{
+				spawnWorldVoxelXZ = candidateWorldVoxelXZ;
+				foundValidSpawnVoxel = true;
+				break;
+			}
 		}
 
-		const VoxelInt3 spawnVoxel = spawnVoxelCoord.voxel;
-		const VoxelShapeDefID spawnVoxelShapeDefID = spawnVoxelChunk->shapeDefIDs.get(spawnVoxel.x, 1, spawnVoxel.z);
-		const VoxelTraitsDefID spawnFloorVoxelTraitsDefID = spawnVoxelChunk->traitsDefIDs.get(spawnVoxel.x, 0, spawnVoxel.z);
-		const VoxelShapeDefinition &spawnVoxelShapeDef = spawnVoxelChunk->shapeDefs[spawnVoxelShapeDefID];
-		const VoxelTraitsDefinition &spawnFloorVoxelTraitsDef = spawnVoxelChunk->traitsDefs[spawnFloorVoxelTraitsDefID];
-		const bool isSpawnVoxelValid = spawnVoxelShapeDef.mesh.isEmpty() && spawnFloorVoxelTraitsDef.type == ArenaVoxelType::Floor;
-		if (!isSpawnVoxelValid)
+		if (!foundValidSpawnVoxel)
 		{
 			continue;
 		}
@@ -976,10 +1576,9 @@ int GameState::spawnEncounterEnemies(Game &game, const EntityEncounterSpawnInfo 
 			if (isFirstSpawnedGuard)
 			{
 				const char *guardSpawnSfxName = spawnInfo.isResponseToViolence ? ArenaSoundName::Halt : ArenaSoundName::StopThief;
-				const WorldDouble3 spawnSoundPosition = VoxelUtils::getVoxelCenter(spawnWorldVoxel, ceilingScale);
 
 				AudioManager &audioManager = game.audioManager;
-				audioManager.playSoundOneShot(guardSpawnSfxName, spawnSoundPosition);
+				audioManager.playSoundOneShot(guardSpawnSfxName);
 			}
 		}
 
@@ -987,6 +1586,45 @@ int GameState::spawnEncounterEnemies(Game &game, const EntityEncounterSpawnInfo 
 	}
 
 	return actualSpawnCount;
+}
+
+EntityInstanceID GameState::spawnQuestEnemy(Game &game, int spawnID, int level, const WorldDouble2 &feetPositionXZ) const
+{
+	const EntityDefinitionLibrary &entityDefLibrary = EntityDefinitionLibrary::getInstance();
+	const EntityDefID spawnEntityDefID = entityDefLibrary.findDefinitionIdIf(MakeOriginalSpawnEntityDefinitionPredicate(spawnID));
+	if (spawnEntityDefID < 0)
+	{
+		return -1;
+	}
+
+	const EntityDefinition &spawnEntityDef = entityDefLibrary.getDefinition(spawnEntityDefID);
+	const EntityAnimationDefinition &spawnAnimDef = spawnEntityDef.animDef;
+	const std::optional<int> initialStateIndex = spawnAnimDef.findStateIndex(spawnAnimDef.initialStateName);
+	if ((spawnEntityDef.type != EntityDefinitionType::Enemy) || !initialStateIndex.has_value())
+	{
+		return -1;
+	}
+
+	const bool isCreature = spawnEntityDef.enemy.type == EnemyEntityDefinitionType::Creature;
+	EntityInitInfo initInfo;
+	initInfo.defID = spawnEntityDefID;
+	initInfo.feetPosition = WorldDouble3(feetPositionXZ.x, this->getActiveCeilingScale(), feetPositionXZ.y);
+	initInfo.initialAnimStateIndex = *initialStateIndex;
+	initInfo.isSensorCollider = false;
+	initInfo.canBeKilled = true;
+	initInfo.direction = CardinalDirection::North3D;
+	if (!isCreature)
+	{
+		initInfo.humanEnemyLevel = level;
+	}
+
+	initInfo.hasInventory = true;
+	initInfo.hasCreatureSound = isCreature;
+
+	SceneManager &sceneManager = game.sceneManager;
+	const EntityInstanceID entityInstID = sceneManager.entityChunkManager.createEntity(initInfo, game.random, game.physicsSystem, game.renderer);
+	sceneManager.renderEntityManager.loadMaterialsForEntity(spawnEntityDefID, game.textureManager, game.renderer);
+	return entityInstID;
 }
 
 void GameState::queueCityGuardEncounter(Game &game, bool isViolence)
@@ -1004,20 +1642,13 @@ void GameState::queueCityGuardEncounter(Game &game, bool isViolence)
 	this->guardSpawnState.spawnFunc = [this, &game, isViolence]()
 	{
 		const Player &player = game.player;
-		const WorldDouble3 playerPosition = player.getEyePosition();
 		EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
-		if (entityChunkManager.anyEnemiesNearby(playerPosition))
-		{
-			DebugLog("Not spawning guards because enemies are nearby.");
-			return;
-		}
-
 		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 		ArenaRandom &arenaRandom = game.arenaRandom;
 
 		if (isViolence)
 		{
-			if (!ArenaEntityUtils::doGuardsAppearForViolence(player.level, arenaRandom))
+			if (!ArenaEntityUtils::doGuardsAppearForViolence(player.level - 1, arenaRandom))
 			{
 				DebugLog("Not spawning guards for violence because of random chance.");
 				return;
@@ -1114,9 +1745,36 @@ void GameState::clearAutomapNoteEntries()
 	this->automapNoteEntries.clear();
 }
 
+bool GameState::hasFailedLockpick(const WorldInt3 &worldVoxel) const
+{
+	return std::find(this->failedLockpickVoxels.begin(), this->failedLockpickVoxels.end(), worldVoxel) != this->failedLockpickVoxels.end();
+}
+
+void GameState::recordFailedLockpick(const WorldInt3 &worldVoxel)
+{
+	constexpr size_t MaxFailedLockpickSlots = 32;
+	if (!this->hasFailedLockpick(worldVoxel) && (this->failedLockpickVoxels.size() < MaxFailedLockpickSlots))
+	{
+		this->failedLockpickVoxels.emplace_back(worldVoxel);
+	}
+}
+
+void GameState::clearFailedLockpicks()
+{
+	this->failedLockpickVoxels.clear();
+}
+
 void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsSystem, double dt)
 {
+	this->clearFailedLockpicks();
 	Player &player = game.player;
+	const PendingLoadedGameState loadedState = std::move(this->pendingLoadedState);
+	this->pendingLoadedState.clear();
+
+	if (!loadedState.active && this->isActiveMapValid())
+	{
+		this->snapshotActiveLevelAutomap(game);
+	}
 
 	const VoxelDouble2 startOffsetReal(
 		static_cast<SNDouble>(this->nextMapPlayerStartOffset.x),
@@ -1165,6 +1823,20 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 		this->activeMapDef = std::move(this->nextMapDef);
 		this->nextMapDef.clear();
 
+		if (loadedState.active)
+		{
+			const int maxLevelIndex = std::max(0, this->activeMapDef.getLevels().getCount() - 1);
+			this->activeLevelIndex = std::clamp(loadedState.activeLevelIndex, 0, maxLevelIndex);
+		}
+
+		if (this->activeMapDef.getMapType() == MapType::City)
+		{
+			const ProvinceDefinition &arrivedProvinceDef = this->getProvinceDefinition();
+			ArenaEntityUtils::refreshCityQuests(player, this->activeMapDef, this->provinceDefID, this->locationIndex,
+				arrivedProvinceDef.originalProvinceIndex, player.level, this->getArenaMinutes(), arrivedProvinceDef,
+				game.textureManager, this->date.getMonth(), this->getWorldMapWeathers());
+		}
+
 		if (this->nextMapDefWeatherDef.has_value())
 		{
 			this->weatherDef = std::move(*this->nextMapDefWeatherDef);
@@ -1196,10 +1868,37 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 
 		const double ceilingScale = this->getActiveCeilingScale();
 
-		const CoordDouble3 newPlayerFeetCoord(
-			startCoord.chunk,
-			VoxelDouble3(startCoord.point.x + startOffsetReal.x, ceilingScale, startCoord.point.y + startOffsetReal.y));
-		player.setPhysicsPositionRelativeToFeet(VoxelUtils::coordToWorldPoint(newPlayerFeetCoord));
+		if (loadedState.active)
+		{
+			player.setPhysicsPositionRelativeToFeet(loadedState.playerFeetPosition);
+			player.setCameraFrameFromAngles(loadedState.playerAngleX, loadedState.playerAngleY);
+
+			if (loadedState.hasPrevMapReturn)
+			{
+				const LocationDefinition &locDef = this->getLocationDefinition();
+				const ProvinceDefinition &provDef = this->getProvinceDefinition();
+				if (locDef.type == LocationDefinitionType::City)
+				{
+					this->prevMapSavedGenInfo.mapType = loadedState.prevMapType;
+					if (loadedState.prevMapType == MapType::City)
+					{
+						this->prevMapSavedGenInfo.cityInfo.init(locDef.city, provDef.originalProvinceIndex);
+					}
+					else if (loadedState.prevMapType == MapType::Wilderness)
+					{
+						this->prevMapSavedGenInfo.wildInfo.init(locDef.city, locDef.city.citySeed);
+					}
+					this->prevMapReturnCoord = loadedState.prevMapReturnCoord;
+				}
+			}
+		}
+		else
+		{
+			const CoordDouble3 newPlayerFeetCoord(
+				startCoord.chunk,
+				VoxelDouble3(startCoord.point.x + startOffsetReal.x, ceilingScale, startCoord.point.y + startOffsetReal.y));
+			player.setPhysicsPositionRelativeToFeet(VoxelUtils::coordToWorldPoint(newPlayerFeetCoord));
+		}
 
 		this->nextMapPlayerStartOffset = VoxelInt2::Zero;
 	}
@@ -1251,6 +1950,7 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 
 	sceneManager.voxelChunkManager.clear();
 	sceneManager.entityChunkManager.clear(physicsSystem, renderer);
+	player.vehicleState.clear();
 	sceneManager.voxelBoxCombineChunkManager.recycleAllChunks();
 	sceneManager.voxelFaceEnableChunkManager.recycleAllChunks();
 	sceneManager.voxelFaceCombineChunkManager.recycleAllChunks();
@@ -1281,9 +1981,15 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 	this->weatherInst.init(this->weatherDef, this->clock, binaryAssetLibrary.getExeData(), game.random, textureManager);
 
 	this->queuedEntityInitInfos.clear();
+	this->pendingRiddleCoord = std::nullopt;
 	this->guardSpawnState.clearQueue();
 	this->automapDirectionsDetailEntries.clear();
 	this->automapNoteEntries.clear();
+	if (loadedState.active)
+	{
+		this->automapDirectionsDetailEntries = loadedState.automapDirections;
+		this->automapNoteEntries = loadedState.automapNotes;
+	}
 
 	const double tallPixelRatio = RendererUtils::getTallPixelRatio(options.getGraphics_TallPixelCorrection());
 	RenderCamera renderCamera;
@@ -1292,7 +1998,28 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 	constexpr bool isFloatingOriginChanged = false; // Don't need special handling when everything is already dirty.
 
 	this->tickVoxels(0.0, game);
+	if (loadedState.active && !loadedState.fogChunks.empty())
+	{
+		VoxelChunkManager &voxelChunkManager = sceneManager.voxelChunkManager;
+		for (const SavedFogChunk &savedFog : loadedState.fogChunks)
+		{
+			VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(savedFog.chunkPos);
+			if ((chunk != nullptr) && (chunk->fogOfWar.getWidth() == savedFog.width) && (chunk->fogOfWar.getHeight() == savedFog.depth) &&
+				(static_cast<int>(savedFog.fogBytes.size()) == savedFog.width * savedFog.depth))
+			{
+				for (int z = 0; z < savedFog.depth; z++)
+				{
+					for (int x = 0; x < savedFog.width; x++)
+					{
+						chunk->fogOfWar.set(x, z, static_cast<double>(savedFog.fogBytes[x + (z * savedFog.width)]) / 255.0);
+					}
+				}
+			}
+		}
+	}
 	this->tickEntitiesPrePhysicsStep(0.0, game);
+	GameWorldUI::placeQuestFlats(game);
+	this->applyActiveLevelState(game);
 	this->tickEntitiesPostPhysicsStep(game);
 	this->tickCollision(0.0, physicsSystem, game);
 	this->tickSky(0.0, game);
@@ -1331,6 +2058,34 @@ void GameState::tickGameClock(double dt, Game &game)
 	if (this->clock.isDayChanged)
 	{
 		this->date.incrementDay();
+		this->updateWeatherList(game.arenaRandom, BinaryAssetLibrary::getInstance().getExeData());
+		GameWorldUI::expireErrands();
+
+		// 0000:172E: Knight (originalClassIndex 0x11) repairs non-accessory, non-stackable, non-artifact gear by level * 10 daily.
+		Player &mutPlayer = game.player;
+		const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(mutPlayer.charClassDefID);
+		if (charClassDef.originalClassIndex == 0x11)
+		{
+			const int repairAmount = std::max(mutPlayer.level, 1) * 10;
+			const ItemLibrary &itemLibrary = ItemLibrary::getInstance();
+			for (int i = 0; i < mutPlayer.inventory.getTotalSlotCount(); i++)
+			{
+				ItemInstance &slot = mutPlayer.inventory.getSlot(i);
+				if (!slot.isValid() || (slot.maxCondition == 0) || (slot.condition >= slot.maxCondition))
+				{
+					continue;
+				}
+
+				const ItemDefinition &def = itemLibrary.getDefinition(slot.defID);
+				if (def.isStackable || def.isArtifact || (def.type == ItemType::Accessory) || (def.type == ItemType::Trinket))
+				{
+					continue;
+				}
+
+				const int gap = static_cast<int>(slot.maxCondition) - static_cast<int>(slot.condition);
+				slot.condition = static_cast<uint16_t>(slot.condition + std::min(repairAmount, gap));
+			}
+		}
 	}
 
 	const int currentDay = this->date.getDay();
@@ -1350,23 +2105,45 @@ void GameState::tickGameClock(double dt, Game &game)
 	{
 		canAttemptEnemyEncounterThisHour = ArenaEntityUtils::isEnemyEncounterAllowedOnHourChanged(environmentType, isPlayerCamping, player.groundState.onRaisedPlatform);
 
-		this->updateWeatherList(arenaRandom, exeData);
+		GameWorldUI::expireProvinceQuests();
+	}
 
-		if (this->isCamping())
+	// Advance camping by full elapsed in-game hours (3600 game seconds each) so rest heals 1x/hour and manual hours don't truncate at clock hour boundaries.
+	const bool hadRentedRoomInThisTavern = this->canUseTavernRentedRoomForCamping();
+	const int activeTavernRoomType = hadRentedRoomInThisTavern ? this->tavernRentedRoomState.roomType : 0;
+	if (this->isCamping())
+	{
+		this->campingState.elapsedGameSeconds += scaledDt;
+		while (this->isCamping() && (this->campingState.elapsedGameSeconds >= 3600.0))
 		{
+			this->campingState.elapsedGameSeconds -= 3600.0;
+			game.player.applyRestHealing(1, activeTavernRoomType, exeData);
+
 			if (this->campingState.manualHoursRemaining > 0)
 			{
 				this->campingState.manualHoursRemaining--;
-
 				if (this->campingState.manualHoursRemaining == 0)
 				{
-					GameWorldUI::showTextPopUp(exeData.camping.doneRestingWakeUp.c_str(), ArenaFontName::A, GameWorldUiView::StatusPopUpTextAlignment);
+					if (!GameWorldUI::tryStaffDream(game, exeData.camping.doneRestingWakeUp))
+					{
+						GameWorldUI::showTextPopUp(exeData.camping.doneRestingWakeUp.c_str(), ArenaFontName::A, GameWorldUiView::StatusPopUpTextAlignment);
+					}
+
 					this->campingState.clear();
 				}
 			}
 			else if (this->campingState.isCampingUntilHealed)
 			{
 				this->campingState.untilHealedHoursAccumulated++;
+				if (!game.player.canRestUntilHealed())
+				{
+					if (!GameWorldUI::tryStaffDream(game, exeData.camping.doneRestingHealed))
+					{
+						GameWorldUI::showTextPopUp(exeData.camping.doneRestingHealed.c_str(), ArenaFontName::A, GameWorldUiView::StatusPopUpTextAlignment);
+					}
+
+					this->campingState.clear();
+				}
 			}
 		}
 	}
@@ -1376,26 +2153,94 @@ void GameState::tickGameClock(double dt, Game &game)
 	{
 		const bool areCitizensPresent = !isNightForEncounters || entityChunkManager.anyCitizensNearby(playerPosition);
 		canAttemptEnemyEncounterThisMinute = ArenaEntityUtils::isEnemyEncounterAllowedOnMinuteChanged(environmentType, areCitizensPresent, isPlayerCamping, player.groundState.onRaisedPlatform);
+		GameWorldUI::tickQuestAmbush(game);
+
+		// 29CF:0C81: Creatures with aura flag (creatureDiseaseChances == -2 / 0xFE, e.g. Fire Daemon) burn nearby player.
+		if (!isPlayerCamping && !game.options.getMisc_ImmuneToDamage())
+		{
+			constexpr double AuraRadiusSqr = 9.0; // ~3 voxels
+			for (const EntityInstanceID enemyID : entityChunkManager.enemyEntityInstIDs)
+			{
+				const EntityInstance &enemyInst = entityChunkManager.entities.get(enemyID);
+				const EntityCombatState &combatState = entityChunkManager.combatStates.get(enemyInst.combatStateID);
+				if (combatState.isInDeathState())
+				{
+					continue;
+				}
+
+				if (enemyInst.behaviorStateID >= 0)
+				{
+					const EntityBehaviorState &beh = entityChunkManager.behaviorStates.get(enemyInst.behaviorStateID);
+					if ((beh.type == EntityBehaviorStateType::Enemy) && (beh.enemy.peaceful || beh.enemy.dormantFlat))
+					{
+						continue;
+					}
+				}
+
+				const EntityDefinition &enemyDef = entityChunkManager.getEntityDef(enemyInst.defID);
+				if ((enemyDef.type != EntityDefinitionType::Enemy) || (enemyDef.enemy.type != EnemyEntityDefinitionType::Creature))
+				{
+					continue;
+				}
+
+				const int creatureIndex = static_cast<int>(enemyDef.enemy.creatureDefID);
+				if ((creatureIndex < 0) || (creatureIndex >= static_cast<int>(std::size(exeData.entities.creatureDiseaseChances))) ||
+					(exeData.entities.creatureDiseaseChances[creatureIndex] != -2))
+				{
+					continue;
+				}
+
+				const WorldDouble3 enemyPos = entityChunkManager.positions.get(enemyInst.positionID);
+				if ((enemyPos - playerPosition).lengthSquared() <= AuraRadiusSqr)
+				{
+					Player &mutPlayer = game.player;
+					const int wilReduction = ArenaStatUtils::scale100To256(mutPlayer.getAttributeCurrent(2)) / 26;
+					const int rawBurn = std::max(3 - wilReduction, 0);
+					if (rawBurn > 0)
+					{
+						const int delta = mutPlayer.effectsState.mitigateSpellDamage(-rawBurn, 4, arenaRandom);
+						if (delta < 0)
+						{
+							mutPlayer.currentHealth = std::max(mutPlayer.currentHealth + static_cast<double>(delta), 0.0);
+							GameWorldUI::showPlayerHurt();
+							if (mutPlayer.currentHealth == 0.0)
+							{
+								GameWorldUiController::onHealthDepleted(game);
+								break;
+							}
+						}
+					}
+					break;
+				}
+			}
+		}
 	}
 
 	const bool canAttemptEnemyEncounter = (canAttemptEnemyEncounterThisHour || canAttemptEnemyEncounterThisMinute) && !entityChunkManager.anyEnemiesNearby(playerPosition);
 	if (canAttemptEnemyEncounter)
 	{
 		// Roll for random encounter.
-		//@todo: The original game checks for trespassing at the moment of entering an interior, not every hour as done here.
 		const bool isTrespassing = ArenaInteriorUtils::isPlayerTrespassing(buildingType, isNightForEncounters);
-		const int terrainType = 0; //@todo: Pass in terrain type (temperate/desert/mountain?)
+		int terrainType = 0;
+		const LocationDefinition &curLocationDef = this->getLocationDefinition();
+		if (curLocationDef.type == LocationDefinitionType::City)
+		{
+			terrainType = std::clamp(static_cast<int>(curLocationDef.city.climateType), 0, 2);
+		}
 		int encounterChance;
 		int encounterChanceTableIndex;
 		ArenaEntityUtils::getEncounterParameters(environmentType, buildingType, isTrespassing, isPlayerCamping, terrainType, newHour, currentDay, exeData, &encounterChance, &encounterChanceTableIndex);
 
 		if (encounterChance > arenaRandom.next(100))
 		{
-			const ArenaEnemyEncounter encounter = ArenaEntityUtils::chooseEncounterEnemy(encounterChanceTableIndex, player.level, player.level, false, arenaRandom, exeData);
-
-			EntityEncounterSpawnInfo encounterSpawnInfo;
-			encounterSpawnInfo.initCreaturesOrHumans(encounter.id, encounter.level, encounter.count);
-			this->spawnEncounterEnemies(game, encounterSpawnInfo);
+			const int playerLevelByte = player.level - 1;
+			const ArenaEnemyEncounter encounter = ArenaEntityUtils::chooseEncounterEnemy(encounterChanceTableIndex, playerLevelByte, playerLevelByte, false, arenaRandom, exeData);
+			if (!GameWorldUI::isQuestCreatureWaited(game, encounter.id))
+			{
+				EntityEncounterSpawnInfo encounterSpawnInfo;
+				encounterSpawnInfo.initCreaturesOrHumans(encounter.id, encounter.level, encounter.count);
+				this->spawnEncounterEnemies(game, encounterSpawnInfo);
+			}
 
 			if (this->isCamping() && entityChunkManager.anyEnemiesNearby(playerPosition))
 			{
@@ -1471,6 +2316,14 @@ void GameState::tickGameClock(double dt, Game &game)
 	}
 
 	this->tavernRentedRoomState.update(scaledDt);
+	if (hadRentedRoomInThisTavern && !this->tavernRentedRoomState.hasTimeRemaining() && this->isCamping())
+	{
+		if (!GameWorldUI::tryStaffDream(game, exeData.camping.doneRestingWakeUp))
+		{
+			GameWorldUI::showTextPopUp(exeData.camping.doneRestingWakeUp.c_str(), ArenaFontName::A, GameWorldUiView::StatusPopUpTextAlignment);
+		}
+		this->campingState.clear();
+	}
 }
 
 void GameState::tickChasmAnimation(double dt)
@@ -1566,7 +2419,9 @@ void GameState::tickPlayerHealth(double dt, Game &game)
 	Player &player = game.player;
 	double healthChange = 0.0;
 
-	if (player.groundState.isSwimming)
+	static double lavaShieldDamageAccum = 0.0;
+	bool inDamagingLava = false;
+	if (player.groundState.isSwimming && !game.options.getMisc_ImmuneToDamage())
 	{
 		const double ceilingScale = this->getActiveCeilingScale();
 		const WorldDouble3 feetPosition = player.getFeetPosition();
@@ -1580,11 +2435,39 @@ void GameState::tickPlayerHealth(double dt, Game &game)
 		if (voxelChunk.tryGetChasmDefID(feetVoxel.x, feetVoxel.y, feetVoxel.z, &chasmDefID))
 		{
 			const VoxelChasmDefinition &chasmDef = voxelChunkManager.getChasmDef(chasmDefID);
-			if (chasmDef.isDamaging)
+			// 0000:4A40 (frame.rs:547-569): lava damage is blocked by Resist Fire (0x05BE & 4) and absorbed by Magic Shield (0x05C0).
+			if (chasmDef.isDamaging && (player.effectsState.resistSeconds[0] <= 0.0))
 			{
-				healthChange += LAVA_HEALTH_LOSS_PER_SECOND * dt;
+				inDamagingLava = true;
+				double lavaDamage = LAVA_HEALTH_LOSS_PER_SECOND * dt;
+				if ((player.effectsState.spellAbsorb > 0) && (lavaDamage > 0.0))
+				{
+					lavaShieldDamageAccum += lavaDamage;
+					const int wholeShieldLoss = static_cast<int>(std::floor(lavaShieldDamageAccum));
+					if (wholeShieldLoss > 0)
+					{
+						const int absorbed = std::min(player.effectsState.spellAbsorb, wholeShieldLoss);
+						player.effectsState.spellAbsorb -= absorbed;
+						lavaShieldDamageAccum -= static_cast<double>(absorbed);
+					}
+					if (player.effectsState.spellAbsorb == 0)
+					{
+						lavaDamage = lavaShieldDamageAccum;
+						lavaShieldDamageAccum = 0.0;
+					}
+					else
+					{
+						lavaDamage = 0.0;
+					}
+				}
+				healthChange += lavaDamage;
 			}
 		}
+	}
+
+	if (!inDamagingLava || (player.effectsState.spellAbsorb <= 0))
+	{
+		lavaShieldDamageAccum = 0.0;
 	}
 
 	player.currentHealth = std::max(player.currentHealth - healthChange, 0.0);
@@ -1614,7 +2497,7 @@ void GameState::tickPlayerStamina(double dt, Game &game)
 
 	double staminaChange = awakeStaminaLossPerSecond * dt;
 
-	const bool isSwimming = player.groundState.isSwimming;
+	const bool isSwimming = player.groundState.isSwimming && !player.vehicleState.isInVehicle();
 	if (isSwimming)
 	{
 		staminaChange += swimmingStaminaLossPerSecond * dt;
@@ -1626,44 +2509,78 @@ void GameState::tickPlayerStamina(double dt, Game &game)
 	const bool isParalyzed = player.effectsState.isParalyzed();
 	if (player.currentStamina == 0.0 || (isSwimming && isParalyzed))
 	{
-		const bool isInterior = this->getActiveMapType() == MapType::Interior;
-		const bool isNight = ArenaClockUtils::nightLightsAreActive(this->clock);
-		GameWorldUiController::onStaminaExhausted(game, isSwimming, isParalyzed, isInterior, isNight);
+		// 1194:46A7 (levelup.rs): passing out kills if enemies are nearby or in water; otherwise rests 1 hour.
+		const bool anyEnemiesNearby = game.sceneManager.entityChunkManager.anyEnemiesNearby(player.getEyePosition());
+		GameWorldUiController::onStaminaExhausted(game, isSwimming, isParalyzed, anyEnemiesNearby);
 	}
 }
 
 void GameState::tickPlayerEffects(double dt, Game &game)
 {
 	Player &player = game.player;
-	player.effectsState.update(dt);
-
-	if (this->isCamping())
+	const double effectDt = this->isCamping() ? (dt * ArenaClockUtils::CampingTimeScale) : dt;
+	player.effectsState.update(effectDt);
+	const int poisonDamage = player.effectsState.consumePoisonDamage(effectDt);
+	if (poisonDamage > 0)
 	{
-		this->campingState.secondsUntilNextRecoveryTick -= dt;
-		if (this->campingState.secondsUntilNextRecoveryTick > 0.0)
+		player.currentHealth = std::max(player.currentHealth - poisonDamage, 0.0);
+		if (player.currentHealth == 0.0)
 		{
-			return;
+			GameWorldUiController::onHealthDepleted(game);
 		}
+	}
 
-		this->campingState.secondsUntilNextRecoveryTick += PlayerConstants::SECONDS_PER_RECOVERY_TICK;
-
-		const int restFactor = 1;
-		int tavernRoomType = 0;
-		if (this->tavernRentedRoomState.hasTimeRemaining())
+	int diseaseHpLoss = 0;
+	int diseaseStaminaLoss = 0;
+	if (player.effectsState.consumeDiseaseTick(effectDt, &diseaseHpLoss, &diseaseStaminaLoss))
+	{
+		if (diseaseHpLoss > 0 && !game.options.getMisc_ImmuneToDamage())
 		{
-			tavernRoomType = this->tavernRentedRoomState.roomType;
+			player.currentHealth = std::max(player.currentHealth - static_cast<double>(diseaseHpLoss), 0.0);
 		}
-
-		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
-		player.applyRestHealing(restFactor, tavernRoomType, exeData);
-
-		if (this->campingState.isCampingUntilHealed)
+		if (diseaseStaminaLoss > 0)
 		{
-			if (!player.canRestUntilHealed())
+			player.currentStamina = std::max(player.currentStamina - static_cast<double>(diseaseStaminaLoss), 0.0);
+		}
+	}
+
+	// 2686: attribute drain death check — if any primary attribute drops to 0 or below (from disease, drain spell, or curse), player dies.
+	if (!game.options.getMisc_ImmuneToDamage() && (player.currentHealth > 0.0))
+	{
+		bool attributeDrainedToZero = false;
+		const Span<const PrimaryAttribute> baseAttrs = static_cast<const PrimaryAttributes&>(player.primaryAttributes).getView();
+		for (int i = 0; i < baseAttrs.getCount(); i++)
+		{
+			const int rawValue = baseAttrs[i].maxValue +
+				player.effectsState.attributeBonus[i] +
+				player.effectsState.gearAttributeBonus[i] -
+				player.effectsState.diseaseAttributePenalty[i] -
+				((player.effectsState.isCursed() && ((i == 1) || (i == 2) || (i == 6) || (i == 7))) ? player.effectsState.cursePenalty : 0);
+			if (rawValue <= 0)
 			{
-				GameWorldUI::showTextPopUp(exeData.camping.doneRestingHealed.c_str(), ArenaFontName::A, GameWorldUiView::StatusPopUpTextAlignment);
-				this->campingState.clear();
+				attributeDrainedToZero = true;
+				break;
 			}
+		}
+
+		if (attributeDrainedToZero)
+		{
+			player.currentHealth = 0.0;
+		}
+	}
+
+	if (player.currentHealth == 0.0)
+	{
+		GameWorldUiController::onHealthDepleted(game);
+	}
+
+	const int regenAmount = player.effectsState.consumeRegen(effectDt);
+	if (regenAmount != 0)
+	{
+		player.currentHealth = std::clamp(player.currentHealth + static_cast<double>(regenAmount), 0.0, player.maxHealth);
+		if (player.currentHealth == 0.0)
+		{
+			GameWorldUiController::onHealthDepleted(game);
 		}
 	}
 
@@ -1680,6 +2597,7 @@ void GameState::tickPlayerEffectChanges(const PlayerEffectsState &currentEffects
 	const Span<const std::string> effectNames = exeData.status.effectNames;
 
 	const bool isCatchingNewDisease = currentEffectsState.isDiseased() && (currentEffectsState.diseaseID != prevEffectsState.diseaseID);
+	const bool isBecomingCursed = currentEffectsState.isCursed() && !prevEffectsState.isCursed();
 	const bool isBecomingParalyzed = currentEffectsState.isParalyzed() && !prevEffectsState.isParalyzed();
 	//const bool isBecomingDrunk = currentEffectsState.isDrunk() && !prevEffectsState.isDrunk(); // Doesn't catch the moment player leaves bartender dialogue
 
@@ -1687,6 +2605,10 @@ void GameState::tickPlayerEffectChanges(const PlayerEffectsState &currentEffects
 	if (isCatchingNewDisease)
 	{
 		effectText = GameWorldUiModel::getEffectTextBoxMessage(effectNames[0], exeData);
+	}
+	else if (isBecomingCursed)
+	{
+		effectText = GameWorldUiModel::getEffectTextBoxMessage(effectNames[2], exeData);
 	}
 	else if (isBecomingParalyzed)
 	{
@@ -1722,6 +2644,17 @@ void GameState::tickPlayerAttack(double dt, Game &game)
 
 void GameState::tickPlayerLevel(Game &game)
 {
+	// 0000:1644: level-up is checked on the minute tick, skipped during camping, combat, cinematics, or open popups/menus.
+	if (!this->clock.isMinuteChanged)
+	{
+		return;
+	}
+
+	if (this->isCamping() || (game.charLevelUpState != nullptr) || !game.uiManager.isContextTopMostActive(GameWorldUI::ContextName))
+	{
+		return;
+	}
+
 	Player &player = game.player;
 	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(player.charClassDefID);
 	const WorldDouble3 playerPosition = player.getEyePosition();
@@ -1733,8 +2666,13 @@ void GameState::tickPlayerLevel(Game &game)
 	}
 
 	const int prevPlayerLevel = player.level;
-	while (player.experience >= charClassDef.getExperienceCap(player.level))
+	while (player.level < 255)
 	{
+		const int cap = charClassDef.getExperienceCap(player.level);
+		if ((cap == std::numeric_limits<int>::max()) || (player.experience < cap))
+		{
+			break;
+		}
 		player.level++;
 	}
 
@@ -1745,16 +2683,33 @@ void GameState::tickPlayerLevel(Game &game)
 		return;
 	}
 
-	Random &random = game.random;
-	int bonusPoints = 0;
+	ArenaRandom &arenaRandom = game.arenaRandom;
+	uint8_t bonusPoints = 0;
 	int maxHealthIncrease = 0;
 	for (int i = 0; i < earnedLevelUps; i++)
 	{
-		const int extraBonusPoints = random.next((CharacterLevelUpState::BonusPointsRandomMax - CharacterLevelUpState::BonusPointsRandomMin) + 1);
-		bonusPoints += CharacterLevelUpState::BonusPointsRandomMin + extraBonusPoints;
+		// The total is kept in a byte, as 1194:1034 stores it.
+		bonusPoints = static_cast<uint8_t>(bonusPoints + arenaRandom.next(4) + 3);
 
-		const DerivedAttributes enduranceDerivedBonuses = ArenaPlayerUtils::calculateEnduranceDerivedBonuses(player.primaryAttributes.endurance.maxValue);
-		maxHealthIncrease += enduranceDerivedBonuses.bonusToHealth + (1 + random.next(charClassDef.healthDie));
+		// 2686:02D8: 1..hit die, plus (endurance on the 256 scale - 116) / 25.
+		const int endurance256 = ArenaStatUtils::scale100To256(player.primaryAttributes.endurance.maxValue);
+		const int healthModifier = (endurance256 - 128 + 12) / 25;
+		const int healthDie = std::max(charClassDef.healthDie, 1);
+		maxHealthIncrease += (1 + arenaRandom.next(healthDie)) + healthModifier;
+	}
+
+	// 1194:11A9: points beyond the room under 100 are dropped, so a full character can leave.
+	int attributeRoom = 0;
+	bool attributeRoomOverflow = false;
+	const Span<PrimaryAttribute> levelAttributes = player.primaryAttributes.getView();
+	for (int i = 0; (i < levelAttributes.getCount()) && !attributeRoomOverflow; i++)
+	{
+		attributeRoom += (100 - levelAttributes[i].maxValue) & 0xFF;
+		attributeRoomOverflow = attributeRoom > 0xFF;
+	}
+	if (!attributeRoomOverflow && (attributeRoom < bonusPoints))
+	{
+		bonusPoints = static_cast<uint8_t>(attributeRoom);
 	}
 	
 	AudioManager &audioManager = game.audioManager;
@@ -1767,8 +2722,8 @@ void GameState::tickPlayerLevel(Game &game)
 		[&game, bonusPoints, maxHealthIncrease]()
 	{
 		Player &player = game.player;
-		player.maxHealth = std::round(player.maxHealth + maxHealthIncrease);
-		player.currentHealth = std::round(player.currentHealth + maxHealthIncrease);
+		player.maxHealth = std::max(std::round(player.maxHealth + maxHealthIncrease), 1.0);
+		player.currentHealth = std::min(player.currentHealth, player.maxHealth);
 
 		DebugAssert(game.charLevelUpState == nullptr);
 		game.charLevelUpState = std::make_unique<CharacterLevelUpState>();
@@ -1907,7 +2862,14 @@ void GameState::tickCombatResults(Game &game)
 
 	for (const CombatEntityResult &result : this->combatResults.entityResults)
 	{
-		CombatLogic::onEntityHitByPlayer(result.entityInstID, result.sourceType, result.sourceEntityInstID, game);
+		if (result.sourceType == CombatResultSourceType::EnemySpellProjectile)
+		{
+			CombatLogic::onPlayerHitBySpellProjectile(result.entityInstID, result.sourceEntityInstID, game);
+		}
+		else
+		{
+			CombatLogic::onEntityHitByPlayer(result.entityInstID, result.sourceType, result.sourceEntityInstID, game);
+		}
 	}
 
 	this->combatResults.clear();
@@ -1994,7 +2956,9 @@ void GameState::tickRendering(double dt, const RenderCamera &renderCamera, bool 
 		entityChunkManager, entityVisChunkManager, entityTransformHeaps, textureManager, renderer);
 
 	RenderLightManager &renderLightManager = sceneManager.renderLightManager;
-	renderLightManager.update(renderCamera, nightLightsAreActive, isFoggy, options.getMisc_PlayerHasLight(), entityChunkManager, renderer);
+	const bool spellLight = player.effectsState.hasLightSpell();
+	renderLightManager.update(renderCamera, nightLightsAreActive, isFoggy, options.getMisc_PlayerHasLight() || spellLight,
+		player.effectsState.getLightRadiusScale(), entityChunkManager, renderer);
 
 	const bool isInterior = this->getActiveMapType() == MapType::Interior;
 	const WeatherType weatherType = this->weatherDef.type;

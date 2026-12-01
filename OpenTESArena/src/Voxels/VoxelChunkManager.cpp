@@ -777,6 +777,17 @@ void VoxelChunkManager::updateChunkDoorVisibilityInsts(VoxelChunk &chunk, const 
 	for (VoxelDoorVisibilityInstance &visInst : chunk.doorVisInsts)
 	{
 		const VoxelInt3 doorVoxel(visInst.x, visInst.y, visInst.z);
+		// Lock a swinging door's visible face while it is animating/open so walking through it doesn't flip its hinge side.
+		VoxelDoorDefID doorDefID;
+		int doorAnimInstIndex;
+		if ((visInst.visibleFaceCount > 0) &&
+			chunk.tryGetDoorDefID(doorVoxel.x, doorVoxel.y, doorVoxel.z, &doorDefID) &&
+			(chunk.doorDefs[doorDefID].type == ArenaDoorType::Swinging) &&
+			chunk.tryGetDoorAnimInstIndex(doorVoxel.x, doorVoxel.y, doorVoxel.z, &doorAnimInstIndex))
+		{
+			continue;
+		}
+
 		const bool isCameraNorthInclusive = (playerChunkPos.x < chunkPos.x) || ((playerChunkPos.x == chunkPos.x) && (playerVoxelXZ.x <= doorVoxel.x));
 		const bool isCameraEastInclusive = (playerChunkPos.y < chunkPos.y) || ((playerChunkPos.y == chunkPos.y) && (playerVoxelXZ.y <= doorVoxel.z));
 

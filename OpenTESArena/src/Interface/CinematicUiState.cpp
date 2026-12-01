@@ -159,7 +159,9 @@ void CinematicUI::update(double dt)
 void CinematicUI::onSkipButtonSelected(MouseButtonType mouseButtonType)
 {
 	CinematicUiState &state = CinematicUI::state;
-	state.callback();
+	CinematicFinishedCallback callback = std::move(state.callback);
+	state.callback = []() { };
+	callback();
 }
 
 void CinematicUI::onSkipInputAction(const InputActionCallbackValues &values)

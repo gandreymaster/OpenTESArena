@@ -6,7 +6,8 @@ struct Player;
 
 struct CharacterLevelUpState
 {
-	static constexpr int BonusPointsRandomMin = 4;
+	// 1194:1034: roll(4) + 3, so 3..6 a level.
+	static constexpr int BonusPointsRandomMin = 3;
 	static constexpr int BonusPointsRandomMax = 6;
 
 	PrimaryAttributes attributes;

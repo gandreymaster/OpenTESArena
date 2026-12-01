@@ -25,6 +25,7 @@ namespace InputActionName
 	constexpr const char *Automap = "Automap";
 	constexpr const char *Camp = "Camp";
 	constexpr const char *CastMagic = "CastMagic";
+	constexpr const char *NextSpell = "NextSpell";
 	constexpr const char *CharacterSheet = "CharacterSheet";
 	constexpr const char *Logbook = "Logbook";
 	constexpr const char *PauseMenu = "PauseMenu";
@@ -34,6 +35,7 @@ namespace InputActionName
 	constexpr const char *ToggleCompass = "ToggleCompass";
 	constexpr const char *ToggleWeapon = "ToggleWeapon";
 	constexpr const char *UseItem = "UseItem";
+	constexpr const char *NextPotion = "NextPotion";
 	constexpr const char *WorldMap = "WorldMap";
 
 	// Main menu.

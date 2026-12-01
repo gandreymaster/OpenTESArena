@@ -10,8 +10,11 @@
 #include "../Audio/MusicLibrary.h"
 #include "../Audio/MusicUtils.h"
 #include "../Game/Game.h"
+#include "../Items/ItemLibrary.h"
 #include "../Math/Random.h"
 #include "../Sky/SkyUtils.h"
+#include "../Stats/CharacterClassLibrary.h"
+#include "../Time/ArenaClockUtils.h"
 #include "../Time/ArenaDateUtils.h"
 #include "../UI/FontLibrary.h"
 #include "../UI/Surface.h"
@@ -76,16 +79,140 @@ void FastTravelUiModel::tickTravelTime(Game &game, int travelDays)
 	DebugAssert(travelDays >= 0);
 
 	GameState &gameState = game.gameState;
+	Player &player = game.player;
 	Random &random = game.random;
+	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(player.charClassDefID);
+	const bool isKnight = charClassDef.originalClassIndex == 0x11;
+	const bool immuneToDamage = game.options.getMisc_ImmuneToDamage();
+
+	auto runKnightDailyRepair = [&player, isKnight]()
+	{
+		if (!isKnight)
+		{
+			return;
+		}
+		const int repairAmount = std::max(player.level, 1) * 10;
+		const ItemLibrary &itemLibrary = ItemLibrary::getInstance();
+		for (int i = 0; i < player.inventory.getTotalSlotCount(); i++)
+		{
+			ItemInstance &slot = player.inventory.getSlot(i);
+			if (!slot.isValid() || (slot.maxCondition == 0) || (slot.condition >= slot.maxCondition))
+			{
+				continue;
+			}
+			const ItemDefinition &def = itemLibrary.getDefinition(slot.defID);
+			if (def.isStackable || def.isArtifact || (def.type == ItemType::Accessory) || (def.type == ItemType::Trinket))
+			{
+				continue;
+			}
+			const int gap = static_cast<int>(slot.maxCondition) - static_cast<int>(slot.condition);
+			slot.condition = static_cast<uint16_t>(slot.condition + std::min(repairAmount, gap));
+		}
+	};
+
+	// Advance timed player effects (poison, disease, regen, buffs) in game-hour chunks without building a tick backlog.
+	auto tickTravelEffectsHours = [&player, immuneToDamage](int hours) -> bool
+	{
+		constexpr double realSecondsPerGameHour = 3600.0 / ArenaClockUtils::GameSecondsPerRealTimeSecond;
+		for (int h = 0; h < hours; h++)
+		{
+			PlayerEffectsState &effects = player.effectsState;
+
+			// 1. Poison ticks over the active portion of this hour.
+			if (effects.isPoisoned() && (effects.poisonDamagePerSecond > 0))
+			{
+				const double activePoisonDt = std::min(realSecondsPerGameHour, effects.poisonSecondsRemaining);
+				const double totalPoisonTime = effects.poisonTickSeconds + activePoisonDt;
+				const int poisonTicks = static_cast<int>(std::floor(totalPoisonTime));
+				effects.poisonTickSeconds = totalPoisonTime - static_cast<double>(poisonTicks);
+				if ((poisonTicks > 0) && !immuneToDamage)
+				{
+					const double totalPoisonDamage = static_cast<double>(poisonTicks) * static_cast<double>(effects.poisonDamagePerSecond);
+					player.currentHealth = std::max(player.currentHealth - totalPoisonDamage, 0.0);
+				}
+			}
+
+			// 2. Regeneration ticks over the active portion of this hour.
+			if ((effects.regenSecondsRemaining > 0.0) && (effects.regenAmount != 0) && (effects.regenPeriodSeconds > 0.0))
+			{
+				const double activeRegenDt = std::min(realSecondsPerGameHour, effects.regenSecondsRemaining);
+				const double totalRegenTime = effects.regenTickSeconds + activeRegenDt;
+				const int regenTicks = static_cast<int>(std::floor(totalRegenTime / effects.regenPeriodSeconds));
+				effects.regenTickSeconds = totalRegenTime - (static_cast<double>(regenTicks) * effects.regenPeriodSeconds);
+				if (regenTicks > 0)
+				{
+					const double totalRegen = static_cast<double>(regenTicks) * static_cast<double>(effects.regenAmount);
+					player.currentHealth = std::clamp(player.currentHealth + totalRegen, 0.0, player.maxHealth);
+				}
+			}
+
+			// 3. Disease pulses (once per in-game day; diseaseSecondsRemaining == 0.0 means permanent).
+			if (effects.isDiseased())
+			{
+				double remainingDiseaseDt = (effects.diseaseSecondsRemaining > 0.0)
+					? std::min(realSecondsPerGameHour, effects.diseaseSecondsRemaining)
+					: realSecondsPerGameHour;
+				int diseaseHpLoss = 0;
+				int diseaseStaminaLoss = 0;
+				while (effects.consumeDiseaseTick(remainingDiseaseDt, &diseaseHpLoss, &diseaseStaminaLoss))
+				{
+					remainingDiseaseDt = 0.0;
+					if ((diseaseHpLoss > 0) && !immuneToDamage)
+					{
+						player.currentHealth = std::max(player.currentHealth - static_cast<double>(diseaseHpLoss), 0.0);
+					}
+					if (diseaseStaminaLoss > 0)
+					{
+						player.currentStamina = std::max(player.currentStamina - static_cast<double>(diseaseStaminaLoss), 0.0);
+					}
+				}
+			}
+
+			// 4. Expire timed durations after consuming all due ticks for this hour.
+			effects.update(realSecondsPerGameHour);
+
+			if (!immuneToDamage)
+			{
+				const Span<const PrimaryAttribute> baseAttrs = static_cast<const PrimaryAttributes&>(player.primaryAttributes).getView();
+				for (int a = 0; a < baseAttrs.getCount(); a++)
+				{
+					const int rawValue = baseAttrs[a].maxValue +
+						effects.attributeBonus[a] +
+						effects.gearAttributeBonus[a] -
+						effects.diseaseAttributePenalty[a] -
+						((effects.isCursed() && ((a == 1) || (a == 2) || (a == 6) || (a == 7))) ? effects.cursePenalty : 0);
+					if (rawValue <= 0)
+					{
+						player.currentHealth = 0.0;
+						return false;
+					}
+				}
+			}
+
+			if (player.currentHealth <= 0.0)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	};
 
 	Date &date = gameState.getDate();
 	for (int i = 0; i < travelDays; i++)
 	{
 		date.incrementDay();
+		GameWorldUI::expireErrands();
+		GameWorldUI::expireProvinceQuests();
+		runKnightDailyRepair();
+		if (!tickTravelEffectsHours(24))
+		{
+			return;
+		}
 	}
 
 	Clock &clock = gameState.getClock();
-	const int randomHours = random.next(23);
+	const int randomHours = 1 + random.next(23);
 	for (int i = 0; i < randomHours; i++)
 	{
 		clock.incrementHour();
@@ -93,6 +220,14 @@ void FastTravelUiModel::tickTravelTime(Game &game, int travelDays)
 		if (clock.hours == 0)
 		{
 			date.incrementDay();
+			GameWorldUI::expireErrands();
+			runKnightDailyRepair();
+		}
+
+		GameWorldUI::expireProvinceQuests();
+		if (!tickTravelEffectsHours(1))
+		{
+			return;
 		}
 	}
 }
@@ -378,26 +513,14 @@ void FastTravelUiController::onAnimationFinished(Game &game, ProvinceDefinitionI
 	gameState.clearAutomapDirectionsDetailEntries();
 	gameState.clearAutomapNoteEntries();
 
-	Random &random = game.random;
-	if (player.effectsState.isDiseased())
+	if (player.currentHealth <= 0.0)
 	{
-		constexpr int minTravelDaysForDyingOnJourney = 10;
-
-		bool isPlayerDyingOnJourney = false;
-		if (travelDays >= minTravelDaysForDyingOnJourney)
-		{
-			constexpr double deathChancePerTravelDay = 0.01;
-			const double deathFromDiseaseChance = std::min(static_cast<double>(travelDays - minTravelDaysForDyingOnJourney) * deathChancePerTravelDay, 1.0);
-			isPlayerDyingOnJourney = random.nextReal() <= deathFromDiseaseChance;
-		}
-
-		if (isPlayerDyingOnJourney)
-		{
-			DebugLog("Player died from disease while fast traveling.");
-			GameWorldUiController::onShowPlayerDeathCinematic(game);
-			return;
-		}
+		DebugLog("Player died from disease or poison while fast traveling.");
+		GameWorldUiController::onShowPlayerDeathCinematic(game);
+		return;
 	}
+
+	Random &random = game.random;
 
 	const ProvinceLibrary &provinceLibrary = ProvinceLibrary::getInstance();
 	const ProvinceDefinition &travelProvinceDef = provinceLibrary.getDefinition(targetProvinceDefID);
@@ -495,11 +618,18 @@ void FastTravelUiController::onAnimationFinished(Game &game, ProvinceDefinitionI
 	}
 	else if (travelLocationDef.type == LocationDefinitionType::Dungeon)
 	{
-		// Named dungeon.
-		constexpr bool isArtifactDungeon = false;
+		// Named dungeon. Artifact quest dungeons generate 4 floors (isArtifactDungeon = true).
 		const ProvinceDefinition &travelProvinceDef = provinceLibrary.getDefinition(targetProvinceDefID);
 		const LocationDefinition &travelLocationDef = travelProvinceDef.locations[targetLocationID];
 		const LocationDungeonDefinition &dungeonDef = travelLocationDef.dungeon;
+		const Player &player = game.player;
+		const int origProv = travelProvinceDef.originalProvinceIndex;
+		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+		const int mapStep = std::clamp(player.artifactStep, 0, static_cast<int>(std::size(exeData.quests.artifactProvinces)) - 1);
+		const int mapProv = static_cast<int>(exeData.quests.artifactProvinces[mapStep]);
+		const bool isArtifactDungeon = player.artifactOffered &&
+			(((player.artifactMapLocation == targetLocationID) && (origProv == mapProv)) ||
+			 ((player.artifactNextLocation == targetLocationID) && (origProv == player.artifactNextProvince)));
 
 		MapGenerationInteriorInfo interiorGenInfo;
 		interiorGenInfo.initDungeon(dungeonDef, isArtifactDungeon);

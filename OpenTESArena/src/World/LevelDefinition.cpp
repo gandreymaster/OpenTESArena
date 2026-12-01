@@ -250,6 +250,17 @@ const LevelChasmPlacementDefinition &LevelDefinition::getChasmPlacementDef(int i
 	return this->chasmPlacementDefs[index];
 }
 
+int LevelDefinition::getTargetCount() const
+{
+	return static_cast<int>(this->targets.size());
+}
+
+const LevelTargetDefinition &LevelDefinition::getTarget(int index) const
+{
+	DebugAssertIndex(this->targets, index);
+	return this->targets[index];
+}
+
 void LevelDefinition::addEntity(LevelVoxelEntityDefID id, const WorldDouble2 &position)
 {
 	const auto iter = std::find_if(this->entityPlacementDefs.begin(), this->entityPlacementDefs.end(),
@@ -381,4 +392,12 @@ void LevelDefinition::addChasm(LevelVoxelChasmDefID id, const WorldInt3 &positio
 	{
 		this->chasmPlacementDefs.emplace_back(id, std::vector<WorldInt3> { position });
 	}
+}
+
+void LevelDefinition::addTarget(const WorldInt2 &position, bool usable)
+{
+	LevelTargetDefinition target;
+	target.position = position;
+	target.usable = usable;
+	this->targets.emplace_back(target);
 }

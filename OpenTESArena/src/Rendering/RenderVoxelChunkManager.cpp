@@ -1173,8 +1173,9 @@ void RenderVoxelChunkManager::updateChunkDoorVoxelDrawCalls(RenderVoxelChunk &re
 			materialInstID = doorMaterialIter->materialInstID;
 		}
 
+		const bool enableBackFaceCulling = doorType != ArenaDoorType::Swinging;
 		RenderMaterialKey materialKey;
-		materialKey.init(shadingInitInfo.vertexShaderType, shadingInitInfo.fragmentShaderType, Span<const ObjectTextureID>(&textureInitInfo.id0, 1), lightingInitInfo.type, true, true, true);
+		materialKey.init(shadingInitInfo.vertexShaderType, shadingInitInfo.fragmentShaderType, Span<const ObjectTextureID>(&textureInitInfo.id0, 1), lightingInitInfo.type, enableBackFaceCulling, true, true);
 
 		RenderMaterialID materialID = -1;
 		for (const RenderMaterial &material : this->materials)

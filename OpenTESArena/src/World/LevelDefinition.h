@@ -78,6 +78,13 @@ struct LevelChasmPlacementDefinition
 	LevelChasmPlacementDefinition(LevelVoxelChasmDefID id, std::vector<WorldInt3> &&positions);
 };
 
+// A TARG square (C6E5) where piles and quest flats go. Usable as 1194:A0FC tests it: x and y not 0, MAP1 empty.
+struct LevelTargetDefinition
+{
+	WorldInt2 position;
+	bool usable;
+};
+
 // A single unbaked level of a map with IDs pointing to voxels, entities, etc. defined in a level
 // info definition. This can be for an interior level, whole city, or wilderness block.
 class LevelDefinition
@@ -99,6 +106,7 @@ private:
 	std::vector<LevelBuildingNamePlacementDefinition> buildingNamePlacementDefs;
 	std::vector<LevelDoorPlacementDefinition> doorPlacementDefs;
 	std::vector<LevelChasmPlacementDefinition> chasmPlacementDefs;
+	std::vector<LevelTargetDefinition> targets; // In load order.
 public:
 	LevelDefinition();
 
@@ -142,6 +150,8 @@ public:
 	const LevelDoorPlacementDefinition &getDoorPlacementDef(int index) const;
 	int getChasmPlacementDefCount() const;
 	const LevelChasmPlacementDefinition &getChasmPlacementDef(int index) const;
+	int getTargetCount() const;
+	const LevelTargetDefinition &getTarget(int index) const;
 
 	void addEntity(LevelVoxelEntityDefID id, const WorldDouble2 &position);
 	void addLock(LevelVoxelLockDefID id, const WorldInt3 &position);
@@ -150,4 +160,5 @@ public:
 	void addBuildingName(LevelVoxelBuildingNameID id, const WorldInt3 &position);
 	void addDoor(LevelVoxelDoorDefID id, const WorldInt3 &position);
 	void addChasm(LevelVoxelChasmDefID id, const WorldInt3 &position);
+	void addTarget(const WorldInt2 &position, bool usable);
 };

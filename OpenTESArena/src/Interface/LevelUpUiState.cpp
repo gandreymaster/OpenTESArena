@@ -85,7 +85,8 @@ namespace
 
 		if (up)
 		{
-			if (charLevelUpState.bonusPoints == 0)
+			// 1194:138E: a point raises the attribute while it is under 100.
+			if ((charLevelUpState.bonusPoints == 0) || (attribute.maxValue >= 100))
 			{
 				return;
 			}

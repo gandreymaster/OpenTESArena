@@ -11,6 +11,7 @@ VoxelDoorAnimationInstance::VoxelDoorAnimationInstance()
 	this->z = 0;
 	this->speed = 0.0;
 	this->percentOpen = 0.0;
+	this->openHoldSeconds = 0.0;
 	this->stateType = VoxelDoorAnimationStateType::Closed;
 }
 
@@ -30,6 +31,7 @@ void VoxelDoorAnimationInstance::init(SNInt x, int y, WEInt z, double speed, dou
 	this->z = z;
 	this->speed = speed;
 	this->percentOpen = percentOpen;
+	this->openHoldSeconds = 0.0;
 	this->stateType = stateType;
 }
 
@@ -41,6 +43,7 @@ void VoxelDoorAnimationInstance::initOpening(SNInt x, int y, WEInt z, double spe
 void VoxelDoorAnimationInstance::setStateType(VoxelDoorAnimationStateType stateType)
 {
 	this->stateType = stateType;
+	this->openHoldSeconds = 0.0;
 
 	if (stateType == VoxelDoorAnimationStateType::Closed)
 	{
@@ -63,7 +66,12 @@ void VoxelDoorAnimationInstance::update(double dt)
 		if (this->percentOpen == 1.0)
 		{
 			this->stateType = VoxelDoorAnimationStateType::Open;
+			this->openHoldSeconds = 0.0;
 		}
+	}
+	else if (this->stateType == VoxelDoorAnimationStateType::Open)
+	{
+		this->openHoldSeconds += dt;
 	}
 	else if (this->stateType == VoxelDoorAnimationStateType::Closing)
 	{

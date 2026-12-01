@@ -17,5 +17,5 @@ void LockDefinition::init(SNInt x, int y, WEInt z, int lockLevel)
 	this->y = y;
 	this->z = z;
 	this->lockLevel = lockLevel;
-	this->keyID = (lockLevel - 1) % 12;
+	this->keyID = (lockLevel > 0) ? (lockLevel - 1) : -1;
 }

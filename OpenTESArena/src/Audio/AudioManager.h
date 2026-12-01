@@ -1,7 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -16,6 +18,7 @@
 
 class OpenALStream;
 class Options;
+class WindowsMidiPlayer;
 
 struct MusicDefinition;
 
@@ -84,9 +87,16 @@ private:
 	// Currently active song and playback stream.
 	MidiSongPtr mCurrentMidiSong;
 	std::unique_ptr<OpenALStream> mSongStream;
+	std::unique_ptr<WindowsMidiPlayer> mWindowsMidiPlayer;
 
-	// Loaded sound buffers from .VOC files.
+	// Protects OpenAL sources, pools, and music state against physics worker thread calls.
+	mutable std::recursive_mutex mMutex;
+
+	// Loaded sound buffers from .VOC files (normalized uppercase keys).
 	std::unordered_map<std::string, ALuint> mSoundBuffers;
+
+	// Per-sound last one-shot start time to prevent identical .VOC spam loops.
+	std::unordered_map<std::string, std::chrono::steady_clock::time_point> mLastOneShotTimes;
 
 	// Available sources to play sounds and streams with.
 	std::deque<ALuint> mFreeSources;
@@ -95,11 +105,14 @@ private:
 
 	// Whether there is a music queued after the current one.
 	bool hasNextMusic() const;
+	bool isMusicPlaying() const;
 
 	void setListenerPosition(const Double3 &position);
 	void setListenerOrientation(const Double3 &forward, const Double3 &up);
 
 	void playMusic(const std::string &filename, bool loop);
+	bool tryLoadSoundBuffer(const std::string &soundFilename, ALuint *outBufferID);
+	bool playSoundInternal(SoundInstanceID instID, const Double3 *optPosition);
 
 	void resetSource(ALuint source);
 public:

@@ -22,6 +22,8 @@ struct ExeDataCalendar
 	std::string weekdayNames[7];
 	std::string holidayNames[15];
 	uint16_t holidayDates[15];
+	// 15 holidays, 6 bytes each: shop kind, then a factor byte per service (1194:4A6B).
+	uint8_t holidayShopFactors[90];
 
 	bool init(Span<const std::byte> exeBytes, const KeyValueFile &keyValueFile);
 };
@@ -188,6 +190,10 @@ struct ExeDataEntities
 	std::vector<uint8_t> creatureDiseaseLists[4];
 	uint8_t randomHealingTimeDiseaseIDs[3];
 	uint8_t undeadCreatureIDs[7];
+	uint8_t creatureMinWeaponMaterials[4]; // 2AA1:02DB (DGROUP 829F): min weapon material for creature IDs 0x14..0x17.
+	uint8_t creatureSpecialSpellCounts[9]; // 1194:8CEE (DGROUP 2DBA): spell counts for creature indices 0x0E..0x16.
+	uint8_t creatureSpecialSpellIDs[9]; // 1194:8CEE (DGROUP 2DC4): spell indices for creature indices 0x0E..0x16.
+	uint8_t humanEnemySpells[16]; // 0000:1FA2 (DGROUP 6259): 16 spells cast by human enemy spellcasters.
 
 	// Creature animations (i.e., their .CFA filenames). These are ordered the same
 	// as creature names, and there is an extra entry at the end for the final boss.
@@ -290,6 +296,7 @@ struct ExeDataEquipment
 
 	// Plate armor values (including shields).
 	std::string armorNames[11]; // Cuirass, ..., tower shield.
+	uint8_t magicArmorMinLevels[11]; // 1194:ECED, the magic armour type's minimum shop level.
 	std::string plateArmorNames[11]; // Plate cuirass, ..., tower shield.
 	uint8_t plateArmorQualities[11];
 	uint8_t plateArmorBasePrices[11];
@@ -309,6 +316,7 @@ struct ExeDataEquipment
 
 	// Shield armor classes, used with armor class bonuses for shields.
 	uint8_t shieldArmorClasses[4];
+	uint8_t armorMaterialPaletteStarts[8]; // 1194:20BF. First palette index for each metal.
 
 	// Armor enchantment values.
 	std::string armorEnchantmentNames[14];
@@ -329,6 +337,55 @@ struct ExeDataEquipment
 	uint8_t weaponEnchantmentQualities[14];
 	uint8_t weaponEnchantmentSpells[14]; // See armor enchantment note.
 	uint16_t weaponEnchantmentBonusPrices[14];
+	// 1194:9041. Eleven text numbers at DGROUP 6D99. An errand uses stage + 7.
+	uint8_t questDoneTextIds[11];
+	// 1194:99F8. Four bytes at DGROUP 6DAC. The shown text is the byte plus 4FAh.
+	uint8_t errandFailTextIds[4];
+	// 1194:9462. Rising lists end at the first 0. Goal steps are pairs.
+	uint8_t questAmountSteps[16];
+	uint8_t questSizeSteps[16];
+	uint8_t questGoalSteps[16];
+	// 1194:9719. Four level thresholds at DGROUP 6CFB, then twelve daily pays at 6CFF.
+	uint8_t questPayLevels[4];
+	uint8_t questPayPerDay[12];
+	// 1194:9867. Fourteen (level, creature) pairs at DGROUP 6D0B.
+	uint8_t questRankPairs[28];
+	uint8_t questOdds[3];
+	uint8_t questOddsSize7[5];
+	uint8_t questSizedValues[26];
+	// 1194:9F04. The line shown when the quest item is taken. DGROUP 6E0A.
+	std::string questItemFoundText;
+	std::string questSurrenderText; // 82E6, 2AA1:0819.
+	// 1194:A206. The words between a quest person's name and what they are. DGROUP 6E04.
+	std::string questPersonJoin;
+	// DATA 4931. Twenty-four place kinds ("son", "daughter", ...).
+	std::string questPlaceKinds[24];
+	// DATA 4A3B. Province quest item names.
+	std::string questProvinceItemNames[24];
+	// DATA 4A58. Errand item names, goal sort times ten plus the amount.
+	std::string questErrandItemNames[40];
+	// DGROUP 2A62. Eighteen names a carried fetch quest shows.
+	std::string questFetchNames[18];
+	// DGROUP 6D27. A province quest dungeon's name by +32h: "%at of %dnl", "%dnl's %at", "%mn's Lair".
+	std::string questDungeonNames[3];
+	// DATA 730F. %at, the kind of place by +31h.
+	std::string questPlaceTypes[16];
+	// DATA 7308..74E9. %ds quest person description format and word lists (%adv, %adj, %des, %pre, %suf).
+	struct QuestDescWordList
+	{
+		uint8_t sharedCount = 0;
+		uint8_t genderedCount = 0;
+		std::vector<std::string> words;
+	};
+	std::string questDescBlank;
+	std::string questDescFormat;
+	QuestDescWordList questDescAdv;
+	QuestDescWordList questDescAdj;
+	QuestDescWordList questDescDes;
+	QuestDescWordList questDescPre;
+	QuestDescWordList questDescSuf;
+	// DGROUP 1C7E. The staff dungeons' names, the tenth "Where is" entry while a piece is sought.
+	std::string staffDungeonNames[8];
 
 	// Three categories of trinkets: spellcasting items, attribute enhancement items,
 	// and armor class items. Spellcasting items are split into offense/defense/misc.
@@ -352,12 +409,18 @@ struct ExeDataEquipment
 	std::string enhancementItemAttributeNames[8]; // of Strength, etc.
 	uint8_t enhancementItemCumulativeChances[4];
 	uint16_t enhancementItemBasePrices[4];
+	uint8_t enhancementItemAttributeQualities[8];
+	uint8_t enhancementItemAttributeEffects[8]; // 0xFF: the attribute is granted while worn.
 	uint16_t enhancementItemAttributePrices[8];
+	uint8_t enhancementItemAttributeGains[4]; // Added to the attribute, by accessory type.
+	uint8_t spellcastingItemCastLevels[4];
+	uint8_t armorClassItemGradeSteps[5];
 	uint8_t armorClassItemMaterialChances[5];
 	uint16_t armorClassItemMaterialPriceMultipliers[8];
 
 	// Consumables.
 	std::string potionNames[15]; // "Potion of <effect>"...
+	uint8_t potionSpells[15]; // Spell index, 0xFF heals 25. Immediately before the prices.
 	uint16_t potionGoldPrices[15];
 	std::string unidentifiedPotionName;
 
@@ -440,6 +503,18 @@ struct ExeDataLocations
 
 	// Indices for each province that has a staff piece, ordered as they are found in-game.
 	uint8_t staffProvinces[8];
+	// DGROUP 80F4. The town of each piece.
+	std::string staffTowns[8];
+	// DGROUP 8223. 0 the palace, 7 a mages' guild, 5 a temple.
+	uint8_t staffBuildings[8];
+	// DGROUP 822B. The temple's name when the building is a temple.
+	std::string staffTemples[8];
+	// DGROUP 81B9. Clue location names for %cll in 51Ah (2DA2:03D1).
+	std::string staffClueLocationNames[8];
+	// DGROUP 80C9. "I have nothing further to discuss!", the palace's person once the step is told (1194:D67F).
+	std::string staffNothingFurther;
+	// DGROUP 8888. Imperial Palace door before the eight staff pieces are gathered (0000:4192).
+	std::string emperorNoTime;
 
 	// Climates for each global quarter. Used with weather calculation.
 	uint8_t climates[36];
@@ -503,12 +578,57 @@ struct ExeDataMeta
 	bool init(Span<const std::byte> exeBytes, const KeyValueFile &keyValueFile);
 };
 
+// Handler addresses for spell effect kinds, read from DGROUP in the unpacked executable.
+// The layout matches ACD.EXE 1.07: 25 kind handlers at 0x83E2, then the sub-kind tables.
+struct ExeDataSpells
+{
+	static constexpr int KindTableOffset = 0x83E2;
+	static constexpr int KindCount = 25;
+	static constexpr int WordCount = 80;
+
+	uint16_t words[WordCount];
+	bool handlersValid;
+
+	ExeDataSpells();
+
+	bool init(Span<const std::byte> exeBytes);
+
+	// A word at a DGROUP offset inside the loaded block, or 0 when it falls outside.
+	uint16_t readWord(int dgroupOffset) const;
+};
+
 struct ExeDataQuests
 {
 	std::string mainQuestItemNames[8];
 
 	// Staff piece count in inventory.
 	std::string staffPieces;
+	// DGROUP 1CE4. Sixteen artifact names, one per quest step.
+	std::string artifactNames[16];
+	// DGROUP 7883. The map dungeon's province for each step.
+	uint8_t artifactProvinces[16];
+	// DGROUP 78C3. The piece byte of each step. 8Eh ends the quest.
+	uint8_t artifactPieces[16];
+	// DGROUP 36DD. Signed base type of a special item, indexed by the piece without bit 80h.
+	uint8_t artifactBaseTypes[16];
+	// DGROUP 78B3. Spell cast by that piece (29CF:081F). FFh is not a spell.
+	uint8_t artifactSpells[16];
+	// DGROUP 7870. Armor rating bonuses for special jewelry artifacts 8Ah..8Ch.
+	uint8_t artifactArmorRatings[3];
+	// DGROUP 41C7 and 41E8. King Orgnum's Coffer and a charm already used today.
+	std::string artifactCofferGold;
+	std::string artifactCharmUsed;
+
+	// 1194:86F2. Quest ambush chances (DGROUP 681A..681C), daytime skipped spawn IDs (DGROUP 681D, NUL-terminated),
+	// ambush table (DATA 4C65, 8 rows * 0x45 bytes + 3 guard bytes; entries are (spawnID, count, level)),
+	// and %o faction / rival strings (DATA 7615, DATA 72FB).
+	static constexpr int AmbushRowCount = 8;
+	static constexpr int AmbushRowStride = 0x45;
+	uint8_t ambushChances[3];
+	std::vector<uint8_t> ambushDaySkip;
+	uint8_t ambushTable[(AmbushRowCount * AmbushRowStride) + 3];
+	std::string factionNames[7];
+	std::string rivalFormat;
 
 	bool init(Span<const std::byte> exeBytes, const KeyValueFile &keyValueFile);
 };
@@ -586,6 +706,8 @@ struct ExeDataServices
 	std::string equipmentBuyModalWeapons;
 	std::string equipmentBuyModalArmor;
 	std::string equipmentStealSuccess;
+	std::string equipmentInventoryFull; // DGROUP 19DE, "Your inventory is full."
+	std::string equipmentStealUnsuccessful; // DGROUP 20FA, "You are unsuccessful..."
 	std::string equipmentItemEquippedWhenSelling;
 	std::string equipmentItemEquippedWhenSellingYes;
 	std::string equipmentItemEquippedWhenSellingNo;
@@ -598,6 +720,7 @@ struct ExeDataServices
 	std::string magesGuildModalExit;
 	std::string magesGuildItemAlreadyIdentified;
 	std::string magesGuildItemIdentifyCost;
+	std::string magesGuildIdentifyFree;
 	std::string magesGuildPickItemModalTitle;
 	std::string magesGuildPickItemModalPotions;
 	std::string magesGuildPickItemModalMagicItems;
@@ -628,12 +751,16 @@ struct ExeDataServices
 	std::string templeModalHeal;
 	std::string templeModalExit;
 	std::string templeReceiveBlessing;
-	std::string templeReceiveCuring;
+	std::string templeReceiveCuring; // "Curing %s...", the cure list's title.
 	std::string templeReceiveHealing;
 	std::string templePlayerIsFullHealth;
 	std::string templeDonationAmount;
 	std::string templePlayerIsNotDiseased;
 	std::string templeServiceCost;
+	// Laid out after the cure list's title and before the service cost the same way in both executables.
+	std::string templeCureNames[3]; // Afflictions +40Dh bits 1, 2, 4: diseased, poisoned, cursed.
+	std::string templeCureAll;
+	uint8_t templeCurePrices[3]; // Per level (at most 20), before the maximum health is added.
 
 	std::string citizenModalTitle;
 	std::string citizenModalWhoAreYou;
@@ -801,6 +928,10 @@ struct ExeDataUI
 	// Displayed when clicking an entity.
 	std::string inspectedEntityName;
 
+	// 25FD:0002 (DGROUP 5ED1, 5F26). Save refusal in tavern/store/temple and "Kindly waiteth...".
+	std::string cannotSaveInBuilding;
+	std::string saveKindlyWait;
+
 	bool init(Span<const std::byte> exeBytes, const KeyValueFile &keyValueFile);
 };
 
@@ -844,6 +975,7 @@ struct ExeData
 	ExeDataLogbook logbook;
 	ExeDataMath math;
 	ExeDataMeta meta;
+	ExeDataSpells spells;
 	ExeDataQuests quests;
 	ExeDataRaces races;
 	ExeDataServices services;

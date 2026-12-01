@@ -10,13 +10,13 @@
 [Cinematic]
 1=EVLINTRO.XMI,Intro
 2=VISION.XMI,DreamGood
-3=VISION.XMI,DreamBad
-4=EVLINTRO.XMI,Ending
+3=EVIL.XMI,DreamBad
+4=WINGAME.XMI,Ending
 
 # Interior musics
 # - Type: Dungeon, Equipment, House, MagesGuild, Palace, Tavern, Temple
 [Interior]
-1=DUNGEON1.XFM,Dungeon
+1=DUNGEON1.XMI,Dungeon
 2=DUNGEON2.XMI,Dungeon
 3=DUNGEON3.XMI,Dungeon
 4=DUNGEON4.XMI,Dungeon
@@ -58,12 +58,12 @@
 # - If Rain: thunderstorm (true/false)
 # - If Snow: overcast (true/false), heavy fog (true/false)
 [Weather]
-1=SUNNYDAY.XFM,Clear
+1=SUNNYDAY.XMI,Clear
 2=OVERCAST.XMI,Overcast,true
 3=OVERCAST.XMI,Overcast,false
 4=RAINING.XMI,Rain,true
 5=RAINING.XMI,Rain,false
 6=SNOWING.XMI,Snow,false,false
 7=SNOWING.XMI,Snow,false,true
-8=OVERSNOW.XFM,Snow,true,false
-9=OVERSNOW.XFM,Snow,true,true
+8=OVERSNOW.XMI,Snow,true,false
+9=OVERSNOW.XMI,Snow,true,true

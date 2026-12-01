@@ -18,10 +18,14 @@ struct ImageUiInitInfo
 	std::string textureName;
 	double secondsToDisplay;
 	ImageFinishedCallback callback;
+	std::string overlayText;
+	std::optional<int> overlayPaletteColorIndex;
+	int overlayTopY;
 
 	ImageUiInitInfo();
 
 	void init(const std::string &paletteName, const std::string &textureName, double secondsToDisplay, const ImageFinishedCallback &callback);
+	void setOverlayText(const std::string &text, int paletteColorIndex, int topY);
 };
 
 struct ImageUiState

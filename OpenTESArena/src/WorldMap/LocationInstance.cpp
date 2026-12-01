@@ -4,6 +4,7 @@ void LocationInstance::init(int locationDefIndex, const LocationDefinition &loca
 {
 	this->locationDefIndex = locationDefIndex;
 	this->visible = locationDef.visibleByDefault;
+	this->mainQuestDungeonUsed = false;
 }
 
 const std::string &LocationInstance::getName(const LocationDefinition &locationDef) const

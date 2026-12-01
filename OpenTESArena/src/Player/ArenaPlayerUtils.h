@@ -44,7 +44,7 @@ namespace ArenaPlayerUtils
 	int getJumpUnitsPerFrame(int frame);
 
 	int rollHealthDice(int healthDie, Random &random);
-	int calculateMaxHealthPoints(CharacterClassDefinitionID charClassDefID, Random &random);
+	int calculateMaxHealthPoints(CharacterClassDefinitionID charClassDefID, int endurance, Random &random);
 	int calculateMaxStamina(int strength, int endurance);
 	int calculateMaxSpellPoints(CharacterClassDefinitionID charClassDefID, int intelligence);
 	int calculateDamageBonus(int strength);
@@ -61,6 +61,7 @@ namespace ArenaPlayerUtils
 	DerivedAttributes calculatePersonalityDerivedBonuses(int personality);
 	DerivedAttributes calculateTotalDerivedBonuses(const PrimaryAttributes &attributes);
 
+	// 1194:53F9. playerLevel is Player::level, the original's level byte + 1.
 	bool attemptThieving(int difficultyLevel, int thievingDivisor, int playerLevel, const PrimaryAttributes &attributes, ArenaRandom &random, int *outThievingChance = nullptr);
 	bool attemptPickpocket(ArenaCityType cityType, int thievingDivisor, int playerLevel, const PrimaryAttributes &attributes, ArenaRandom &random, const ExeData &exeData, int *outTemplateIndex, int *outGoldAmount, bool *outGuardsAppear);
 	int getLockDifficultyMessageIndex(int difficultyLevel, int thievingDivisor, int playerLevel, const PrimaryAttributes &attributes, const ExeData &exeData, ArenaRandom &random);
@@ -68,5 +69,5 @@ namespace ArenaPlayerUtils
 	constexpr int DoorBashMinDamageRequired = 6;
 
 	int getSelfDamageFromDoorBashWithFists(Random &random);
-	bool isDoorBashSuccessful(int damage, int lockLevel, const PrimaryAttributes &attributes, Random &random);
+	bool isDoorBashSuccessful(int damage, int lockLevel, int currentStrength, Random &random);
 }

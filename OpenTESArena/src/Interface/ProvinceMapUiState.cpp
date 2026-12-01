@@ -6,9 +6,11 @@
 #include "../Game/Game.h"
 #include "../Input/InputActionMapName.h"
 #include "../Input/InputActionName.h"
+#include "../Stats/CharacterClassLibrary.h"
 #include "../UI/FontLibrary.h"
 #include "../UI/TextEntry.h"
 #include "../UI/UiPivotType.h"
+#include "../World/MapType.h"
 #include "../WorldMap/ArenaLocationUtils.h"
 
 #include "components/utilities/String.h"
@@ -621,7 +623,9 @@ void ProvinceMapUI::trySelectLocation(int selectedLocationID)
 	const ProvinceDefinition &selectedProvinceDef = ProvinceLibrary::getInstance().getDefinition(state.provinceDefID);
 	const LocationDefinition &selectedLocationDef = selectedProvinceDef.locations[selectedLocationID];
 
-	const bool matchesPlayerLocation = selectedProvinceDef.matches(currentProvinceDef) && selectedLocationDef.matches(currentLocationDef);
+	const bool inWilderness = (gameState.getActiveMapType() == MapType::Wilderness) ||
+		(gameState.isActiveMapNested() && (gameState.getExteriorMapType() == MapType::Wilderness));
+	const bool matchesPlayerLocation = !inWilderness && selectedProvinceDef.matches(currentProvinceDef) && selectedLocationDef.matches(currentLocationDef);
 	if (!matchesPlayerLocation)
 	{
 		auto makeGlobalPoint = [](const LocationDefinition &locationDef, const ProvinceDefinition &provinceDef)
@@ -637,7 +641,15 @@ void ProvinceMapUI::trySelectLocation(int selectedLocationID)
 		// Use a copy of the RNG so repeating the travel pop-up doesn't cause different day amounts.
 		ArenaRandom tempRandom = game.arenaRandom;
 
-		const int travelDays = ArenaLocationUtils::getTravelDays(srcGlobalPoint, dstGlobalPoint, currentDate.getMonth(), gameState.getWorldMapWeathers(), tempRandom, binaryAssetLibrary);
+		int travelDays = ArenaLocationUtils::getTravelDays(srcGlobalPoint, dstGlobalPoint, currentDate.getMonth(), gameState.getWorldMapWeathers(), tempRandom, binaryAssetLibrary);
+
+		// 26F7:0D50 (travelmap.rs): Ranger (class 0x0E) reduces travel time by ((days * 6) >> 8) * playerLevel, min 1.
+		const CharacterClassDefinition &travelCharClassDef = CharacterClassLibrary::getInstance().getDefinition(game.player.charClassDefID);
+		if (travelCharClassDef.originalClassIndex == 0x0E)
+		{
+			const int cut = ((travelDays * 6) >> 8) * std::max(game.player.level, 1);
+			travelDays = std::max(travelDays - cut, 1);
+		}
 
 		gameState.setTravelData(ProvinceMapUiTravelData(selectedLocationID, state.provinceDefID, travelDays));
 		state.blinkState.reset();
@@ -968,7 +980,8 @@ void ProvinceMapUI::onFullscreenButtonSelected(MouseButtonType mouseButtonType)
 		if (hasTravelData)
 		{
 			const Player &player = game.player;
-			if (player.effectsState.isDiseased())
+			// 26F7:0804 (travelmap.rs): warn when diseased, poisoned, or cursed (flags 0x05B1 & 7 != 0).
+			if (player.effectsState.isDiseased() || player.effectsState.isPoisoned() || player.effectsState.isCursed())
 			{
 				ProvinceMapUI::showDiseaseWarningPopUp();
 			}

@@ -443,7 +443,9 @@ void VoxelChunk::updateDoorAnimInsts(double dt, const CoordDouble3 &playerCoord,
 		const VoxelInt3 voxel(animInst.x, animInst.y, animInst.z);
 		if (animInst.stateType != VoxelDoorAnimationStateType::Closed)
 		{
-			if (animInst.stateType != VoxelDoorAnimationStateType::Closing)
+			// Only auto-close after the door has fully opened and held briefly (prevents enemies opening doors far from the player from rapid open/close sound loops).
+			constexpr double minOpenHoldSeconds = 2.0;
+			if ((animInst.stateType == VoxelDoorAnimationStateType::Open) && (animInst.openHoldSeconds >= minOpenHoldSeconds))
 			{
 				// If the player is far enough away, set the door to closing.
 				const CoordDouble3 voxelCoord(chunkPos, VoxelUtils::getVoxelCenter(voxel, ceilingScale));

@@ -23,6 +23,7 @@
 #include "../Player/ArenaPlayerUtils.h"
 #include "../Rendering/Renderer.h"
 #include "../Sky/SkyUtils.h"
+#include "../Spells/SpellCast.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../Time/ArenaClockUtils.h"
 #include "../UI/FontLibrary.h"
@@ -574,14 +575,42 @@ void MainMenuUiController::onQuickStartButtonSelected(Game &game, int testType, 
 	gameState.init(game.arenaRandom);
 
 	Random &random = game.random;
-	const std::string testPlayerName = "Player";
-	const bool testIsMale = random.nextBool();
-	const int testRaceID = random.next(8);
-	const int testCharClassDefID = random.next(charClassLibrary.getDefinitionCount());
+	const std::string testPlayerName = "Mage";
+	const bool testIsMale = true;
+	const int testRaceID = 0;
+	int testCharClassDefID = 0;
+	const auto wearsAllArmor = [](const CharacterClassDefinition &charClassDef)
+	{
+		if (!charClassDef.isArmorMaterialAllowed(ArenaArmorMaterialType::Plate) ||
+			!charClassDef.isArmorMaterialAllowed(ArenaArmorMaterialType::Chain) ||
+			!charClassDef.isArmorMaterialAllowed(ArenaArmorMaterialType::Leather))
+		{
+			return false;
+		}
+
+		for (int shieldType = 7; shieldType <= 10; shieldType++)
+		{
+			if (!charClassDef.isShieldTypeAllowed(shieldType))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	};
+
+	for (int classIndex = 0; classIndex < charClassLibrary.getDefinitionCount(); classIndex++)
+	{
+		if (wearsAllArmor(charClassLibrary.getDefinition(classIndex)))
+		{
+			testCharClassDefID = classIndex;
+			break;
+		}
+	}
 	const int testPortraitID = random.next(10);
 	PrimaryAttributes testPrimaryAttributes;
 	testPrimaryAttributes.init(testRaceID, testIsMale, exeData);
-	const int testMaxHealth = ArenaPlayerUtils::calculateMaxHealthPoints(testCharClassDefID, random);
+	const int testMaxHealth = ArenaPlayerUtils::calculateMaxHealthPoints(testCharClassDefID, testPrimaryAttributes.endurance.maxValue, random);
 	const int testMaxStamina = ArenaPlayerUtils::calculateMaxStamina(testPrimaryAttributes.strength.maxValue, testPrimaryAttributes.endurance.maxValue);
 	const int testMaxSpellPoints = ArenaPlayerUtils::calculateMaxSpellPoints(testCharClassDefID, testPrimaryAttributes.intelligence.maxValue);
 	const int testGold = ArenaPlayerUtils::calculateStartingGold(random);
@@ -589,6 +618,81 @@ void MainMenuUiController::onQuickStartButtonSelected(Game &game, int testType, 
 	Player &player = game.player;
 	player.init(testPlayerName, testIsMale, testRaceID, testCharClassDefID, testPortraitID, testPrimaryAttributes,
 		testMaxHealth, testMaxStamina, testMaxSpellPoints, testGold, game.options.getMisc_GhostMode(), exeData, game.physicsSystem);
+	player.maxSpellPoints = std::max(player.maxSpellPoints, 400.0);
+	player.currentSpellPoints = player.maxSpellPoints;
+	SpellCast::learnAllStandardSpells(player);
+
+	ItemLibrary &itemLibrary = ItemLibrary::getInstance();
+	int plateChestDefID = -1;
+	int bucklerDefID = -1;
+	for (int itemIndex = 0; itemIndex < itemLibrary.getCount(); itemIndex++)
+	{
+		const ItemDefinition &itemDef = itemLibrary.getDefinition(itemIndex);
+		if (itemDef.type == ItemType::Consumable)
+		{
+			player.inventory.insert(itemIndex, 3, false);
+		}
+		else if ((itemDef.type == ItemType::Armor) || (itemDef.type == ItemType::Shield))
+		{
+			player.inventory.insert(itemIndex);
+			if ((plateChestDefID < 0) && (itemDef.type == ItemType::Armor) && (itemDef.armor.materialType == ArenaArmorMaterialType::Plate) && (itemDef.armor.typeID == 0) && (itemDef.armor.plateMaterialDefID < 0))
+			{
+				plateChestDefID = itemIndex;
+			}
+			else if ((bucklerDefID < 0) && (itemDef.type == ItemType::Shield) && (itemDef.shield.armorTypeID == 7))
+			{
+				bucklerDefID = itemIndex;
+			}
+		}
+	}
+
+	const auto writeItemName = [](char *dest, size_t size, const std::string &text)
+	{
+		size_t count = 0;
+		for (; (count + 1 < size) && (count < text.size()); count++)
+		{
+			dest[count] = text[count];
+		}
+
+		dest[count] = '\0';
+	};
+
+	for (int material = 0; material < static_cast<int>(std::size(exeData.equipment.materialNames)); material++)
+	{
+		if (plateChestDefID >= 0)
+		{
+			ItemDefinition cuirass = itemLibrary.getDefinition(plateChestDefID);
+			const std::string cuirassName = exeData.equipment.materialNames[material] + " " + cuirass.getDisplayNameWithoutQty();
+			writeItemName(cuirass.armor.name, std::size(cuirass.armor.name), cuirassName);
+			cuirass.armor.plateMaterialDefID = material;
+			player.inventory.insert(itemLibrary.addDefinition(std::move(cuirass)));
+		}
+
+		if (bucklerDefID >= 0)
+		{
+			ItemDefinition buckler = itemLibrary.getDefinition(bucklerDefID);
+			const std::string bucklerName = exeData.equipment.materialNames[material] + " " + buckler.getDisplayNameWithoutQty();
+			writeItemName(buckler.shield.name, std::size(buckler.shield.name), bucklerName);
+			int shieldRating = exeData.equipment.shieldArmorClasses[0] + exeData.equipment.materialBonuses[material];
+			if (shieldRating < 0)
+			{
+				shieldRating = 0;
+			}
+			else if (shieldRating > 0x2D)
+			{
+				shieldRating = 0x2D;
+			}
+
+			buckler.shield.armorClass = shieldRating;
+			buckler.shield.materialIndex = material;
+			player.inventory.insert(itemLibrary.addDefinition(std::move(buckler)));
+		}
+	}
+
+	player.inventory.findFirstValidSlotDefIf([](const ItemDefinition &itemDef)
+	{
+		return itemDef.type == ItemType::Consumable;
+	}, &player.selectedPotionSlot);
 
 	const ItemDefinitionID testWeaponItemDefID = GetRandomWeaponItemDefIdForClass(charClassLibrary.getDefinition(testCharClassDefID), random);
 	if (testWeaponItemDefID >= 0)

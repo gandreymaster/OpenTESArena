@@ -1,3 +1,5 @@
+#include <memory>
+
 #include "ArenaInteriorUtils.h"
 #include "MapLogic.h"
 #include "MapType.h"
@@ -7,6 +9,7 @@
 #include "../Audio/MusicLibrary.h"
 #include "../Audio/MusicUtils.h"
 #include "../Collision/RayCastTypes.h"
+#include "../Entities/ArenaEntityUtils.h"
 #include "../Entities/EntityDefinitionLibrary.h"
 #include "../Game/Game.h"
 #include "../Interface/GameWorldUiMVC.h"
@@ -99,7 +102,18 @@ void MapLogic::handleTriggersInVoxel(Game &game, const CoordInt3 &coord)
 				VoxelTriggerInstance newTriggerInst;
 				newTriggerInst.init(voxel.x, voxel.y, voxel.z);
 				chunk.triggerInsts.emplace_back(std::move(newTriggerInst));
+				game.gameState.recordActiveLevelTrigger(coord);
 			}
+		}
+	}
+
+	if (triggerDef.hasRiddleDef())
+	{
+		int triggerInstIndex;
+		const bool hasBeenSolved = chunk.tryGetTriggerInstIndex(voxel.x, voxel.y, voxel.z, &triggerInstIndex);
+		if (!hasBeenSolved)
+		{
+			game.gameState.queuePendingRiddleTrigger(coord);
 		}
 	}
 }
@@ -142,6 +156,7 @@ void MapLogic::handleDoorOpen(Game &game, VoxelChunk &voxelChunk, const VoxelInt
 		VoxelTriggerInstance newTriggerInst;
 		newTriggerInst.init(voxel.x, voxel.y, voxel.z);
 		voxelChunk.triggerInsts.emplace_back(std::move(newTriggerInst));
+		game.gameState.recordActiveLevelUnlockedLock(CoordInt3(voxelChunk.position, voxel));
 	}
 
 	const BinaryAssetLibrary &binaryAssetLibrary = BinaryAssetLibrary::getInstance();
@@ -266,37 +281,9 @@ void MapLogic::handleMapTransition(Game &game, const RayCastHit &hit, const Tran
 			return musicDef;
 		};
 
-		GameState::SceneChangeMusicFunc jingleMusicDefFunc = [](Game &game)
-		{
-			// Only play jingle if the exterior is inside the city walls.
-			GameState &gameState = game.gameState;
-			const MusicLibrary &musicLibrary = MusicLibrary::getInstance();
-
-			const MusicDefinition *jingleMusicDef = nullptr;
-			if (gameState.getActiveMapDef().getMapType() == MapType::City)
-			{
-				const LocationDefinition &locationDef = gameState.getLocationDefinition();
-				const LocationCityDefinition &locationCityDef = locationDef.city;
-				jingleMusicDef = musicLibrary.getRandomMusicDefinitionIf(MusicType::Jingle, game.random,
-					[&locationCityDef](const MusicDefinition &def)
-				{
-					DebugAssert(def.type == MusicType::Jingle);
-					const JingleMusicDefinition &jingleMusicDef = def.jingle;
-					return (jingleMusicDef.cityType == locationCityDef.type) && (jingleMusicDef.climateType == locationCityDef.climateType);
-				});
-
-				if (jingleMusicDef == nullptr)
-				{
-					DebugLogWarning("Missing jingle music.");
-				}
-			}
-
-			return jingleMusicDef;
-		};
-
-		// Leave the interior and go to the saved exterior.
+		// Leave the interior and go to the saved exterior without replaying the city arrival jingle.
 		gameState.queueMapDefPop(game);
-		gameState.queueMusicOnSceneChange(musicDefFunc, jingleMusicDefFunc);
+		gameState.queueMusicOnSceneChange(musicDefFunc);
 	}
 	else
 	{
@@ -339,6 +326,31 @@ void MapLogic::handleMapTransition(Game &game, const RayCastHit &hit, const Tran
 
 			const InteriorEntranceTransitionDefinition &interiorEntranceDef = transitionDef.interiorEntrance;
 			const MapGenerationInteriorInfo &interiorGenInfo = interiorEntranceDef.interiorGenInfo;
+			const ExeData &exeData = binaryAssetLibrary.getExeData();
+
+			// 0000:4192. The Imperial Palace's door (IMPPAL.MIF): gated by staff pieces (0F77).
+			// < 8: "The Emperor has no time..." (DGROUP 8888).
+			// 8: Emperor's audience (0000:41A4: clears keys, MORPH.FLC + JAGAR.FLC 5A7h), then enter IMPPAL.MIF.
+			// 9+: Guard tells of the devastation (TEMPLATE 5DDh).
+			const bool isImperialPalaceDoor = cityDef.palaceIsMainQuestDungeon &&
+				(interiorGenInfo.type == MapGenerationInteriorType::Prefab) &&
+				String::caseInsensitiveEquals(interiorGenInfo.prefab.mifName, exeData.locations.finalDungeonMifName);
+			if (isImperialPalaceDoor)
+			{
+				const int staffPieces = game.player.staffPieces;
+				if (staffPieces < 8)
+				{
+					GameWorldUI::showTextPopUp(exeData.locations.emperorNoTime.c_str(), GameWorldUiView::StatusPopUpFontName, TextAlignment::TopLeft);
+					return;
+				}
+				else if (staffPieces >= 9)
+				{
+					const std::string &entryValue = game.dialogueManager.getRandomTemplateDatEntryValue(0x5DD);
+					const std::string text = game.dialogueManager.getSubstitutedText(entryValue.c_str());
+					GameWorldUI::showTextPopUp(text.c_str(), GameWorldUiView::StatusPopUpFontName, TextAlignment::TopLeft);
+					return;
+				}
+			}
 
 			MapDefinition mapDefinition;
 			if (!mapDefinition.initInterior(interiorGenInfo, textureManager))
@@ -383,6 +395,18 @@ void MapLogic::handleMapTransition(Game &game, const RayCastHit &hit, const Tran
 			WeatherDefinition overrideWeather;
 			overrideWeather.initClear();
 
+			if (isImperialPalaceDoor)
+			{
+				auto mapDefPtr = std::make_shared<MapDefinition>(std::move(mapDefinition));
+				GameWorldUI::startEmperorAudience([mapDefPtr, returnCoord, playerStartOffset, overrideWeather, musicFunc]()
+				{
+					Game &audienceGame = *GameWorldUI::state.game;
+					audienceGame.gameState.queueMapDefChange(std::move(*mapDefPtr), std::nullopt, returnCoord, playerStartOffset, std::nullopt, false, overrideWeather);
+					audienceGame.gameState.queueMusicOnSceneChange(musicFunc);
+				});
+				return;
+			}
+
 			gameState.queueMapDefChange(std::move(mapDefinition), std::nullopt, returnCoord, playerStartOffset, std::nullopt, false, overrideWeather);
 			gameState.queueMusicOnSceneChange(musicFunc);
 
@@ -396,12 +420,15 @@ void MapLogic::handleMapTransition(Game &game, const RayCastHit &hit, const Tran
 				ArenaInteriorType::Equipment
 			};
 
+			const bool staffPersonTalks = ((interiorGenInfo.interiorType == ArenaInteriorType::MagesGuild) || (interiorGenInfo.interiorType == ArenaInteriorType::Temple)) &&
+				GameWorldUI::tryStaffPerson(interiorGenInfo.interiorType, interiorGenInfo.prefab.displayName);
 			const auto storeEntranceIter = std::find(std::begin(interiorsWithEntrancePopUps), std::end(interiorsWithEntrancePopUps), interiorGenInfo.interiorType);
-			const bool isInteriorValidForEntrancePopUp = storeEntranceIter != std::end(interiorsWithEntrancePopUps);
+			const bool isInteriorValidForEntrancePopUp = !staffPersonTalks && (storeEntranceIter != std::end(interiorsWithEntrancePopUps));
 			if (isInteriorValidForEntrancePopUp)
 			{
 				const ArenaBuildingType buildingType = ArenaTypes::interiorTypeToBuildingType(*storeEntranceIter);
-				const bool isNight = ArenaClockUtils::isNightForEncounters(gameState.getClock().hours);
+				const int entryHour = gameState.getClock().hours;
+				const bool isNight = (entryHour < 6) || (entryHour >= 18);
 				const bool isEntrancePopUpAllowed = !ArenaInteriorUtils::isPlayerTrespassing(buildingType, isNight);
 				if (isEntrancePopUpAllowed)
 				{
@@ -423,6 +450,22 @@ void MapLogic::handleMapTransition(Game &game, const RayCastHit &hit, const Tran
 						const std::string entrySubstitutedText = game.dialogueManager.getSubstitutedText(entryText.c_str());
 						GameWorldUI::showTextPopUp(entrySubstitutedText.c_str(), GameWorldUiView::StatusPopUpFontName, TextAlignment::TopLeft);
 					}
+				}
+			}
+
+			// Immediate trespassing check when breaking into a closed building interior at night.
+			const ArenaBuildingType enteredBuildingType = ArenaTypes::interiorTypeToBuildingType(interiorGenInfo.interiorType);
+			const int trespassHour = gameState.getClock().hours;
+			const bool isNightEntry = (trespassHour < 6) || (trespassHour >= 18);
+			if (ArenaInteriorUtils::isPlayerTrespassing(enteredBuildingType, isNightEntry))
+			{
+				int trespassChance = 0;
+				int trespassTableIndex = 0;
+				ArenaEntityUtils::getEncounterParameters(ArenaEnvironmentType::BuildingInterior, enteredBuildingType, true, false, 0,
+					gameState.getClock().hours, gameState.getDate().getDay(), exeData, &trespassChance, &trespassTableIndex);
+				if (trespassChance > game.arenaRandom.next(100))
+				{
+					gameState.queueCityGuardEncounter(game, false);
 				}
 			}
 		}

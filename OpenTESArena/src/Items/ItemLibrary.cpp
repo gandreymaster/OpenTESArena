@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 
 #include "ArenaItemUtils.h"
 #include "ItemLibrary.h"
@@ -23,7 +24,9 @@ void ItemLibrary::init(const ExeData &exeData)
 
 			const std::string fullName = materialNames[materialID] + " " + accessoryNames[i];
 			const int basePrice = ArenaItemUtils::getArmorClassMagicItemBasePrice(materialID, exeData);
-			const int armorClass = 0; // @todo
+			const int armorClass = ((materialID >= 0) && (materialID < static_cast<int>(std::size(exeData.equipment.materialBonuses))))
+				? static_cast<int>(exeData.equipment.materialBonuses[materialID])
+				: 0;
 			itemDef.accessory.initArmor(fullName.c_str(), accessoryTypeID, accessoryNames[i].c_str(), materialID, basePrice, armorClass);
 
 			this->itemDefs.emplace_back(std::move(itemDef));
@@ -71,6 +74,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const int armorClass = leatherArmorClasses[i];
 		const int basePrice = leatherArmorBasePrices[i];
 		itemDef.armor.initLeather(leatherArmorName.c_str(), armorTypeID, weightKg, armorClass, basePrice);
+		itemDef.armor.conditionCode = static_cast<uint16_t>(weightOriginal);
 
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
@@ -87,6 +91,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const int armorClass = chainArmorClasses[i];
 		const int basePrice = chainArmorBasePrices[i];
 		itemDef.armor.initChain(chainArmorName.c_str(), armorTypeID, weightKg, armorClass, basePrice);
+		itemDef.armor.conditionCode = static_cast<uint16_t>(weightOriginal);
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
 
@@ -103,6 +108,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const int basePrice = plateArmorBasePrices[i];
 		const ItemMaterialDefinitionID plateMaterialDefID = -1;
 		itemDef.armor.initPlate(plateArmorName.c_str(), armorTypeID, weightKg, armorClass, basePrice, plateMaterialDefID);
+		itemDef.armor.conditionCode = static_cast<uint16_t>(weightOriginal);
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
 
@@ -129,7 +135,8 @@ void ItemLibrary::init(const ExeData &exeData)
 		const std::string &potionName = potionNames[i];
 		const ArenaConsumableTypeID consumableTypeID = static_cast<ArenaConsumableTypeID>(i);
 		const int potionGoldPrice = potionGoldPrices[i];
-		itemDef.consumable.init(potionName.c_str(), consumableTypeID, potionGoldPrice, unidentifiedPotionName.c_str());
+		const int potionSpellID = exeData.equipment.potionSpells[i];
+		itemDef.consumable.init(potionName.c_str(), consumableTypeID, potionGoldPrice, unidentifiedPotionName.c_str(), potionSpellID);
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
 
@@ -149,7 +156,7 @@ void ItemLibrary::init(const ExeData &exeData)
 	const Span<const std::string> shieldNames(exeData.equipment.armorNames + armorWithoutShieldsCount, shieldCount);
 	const Span<const uint16_t> shieldWeights(exeData.equipment.plateArmorWeights + armorWithoutShieldsCount, shieldCount);
 	const Span<const uint8_t> shieldBasePrices(exeData.equipment.plateArmorBasePrices + armorWithoutShieldsCount, shieldCount);
-	const Span<const uint8_t> shieldArmorClasses(exeData.equipment.plateArmorQualities + armorWithoutShieldsCount, shieldCount);
+	const Span<const uint8_t> shieldArmorClasses(exeData.equipment.shieldArmorClasses, shieldCount);
 	for (int i = 0; i < shieldNames.getCount(); i++)
 	{
 		ItemDefinition itemDef;
@@ -162,6 +169,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const int armorClass = shieldArmorClasses[i];
 		const int basePrice = shieldBasePrices[i];
 		itemDef.shield.init(shieldName.c_str(), armorTypeID, weightKg, armorClass, basePrice);
+		itemDef.shield.conditionCode = static_cast<uint16_t>(weightOriginal);
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
 
@@ -173,12 +181,16 @@ void ItemLibrary::init(const ExeData &exeData)
 	const Span<const uint8_t> spellcastingItemAttackSpellSpells = exeData.equipment.spellcastingItemAttackSpellSpells;
 	const Span<const uint8_t> spellcastingItemDefensiveSpellSpells = exeData.equipment.spellcastingItemDefensiveSpellSpells;
 	const Span<const uint8_t> spellcastingItemMiscSpellSpells = exeData.equipment.spellcastingItemMiscSpellSpells;
+	const Span<const std::pair<uint8_t, uint8_t>> spellcastingItemChargeRanges = exeData.equipment.spellcastingItemChargeRanges;
 
 	for (int i = 0; i < trinketNames.getCount(); i++)
 	{
 		const ArenaTrinketTypeID trinketTypeID = static_cast<ArenaTrinketTypeID>(i);
 		const std::string &trinketUnidentifiedName = trinketNames[i];
 		const int trinketBasePrice = spellcastingItemBasePrices[i]; // @todo verify
+		const int defaultTrinketCharges = (i < spellcastingItemChargeRanges.getCount())
+			? std::max(static_cast<int>(spellcastingItemChargeRanges[i].first), 1)
+			: 1;
 
 		for (int spellIndex = 0; spellIndex < attackSpellNames.getCount(); spellIndex++)
 		{
@@ -187,6 +199,7 @@ void ItemLibrary::init(const ExeData &exeData)
 
 			const std::string fullName = trinketNames[i] + " " + attackSpellNames[spellIndex];
 			itemDef.trinket.init(fullName.c_str(), trinketTypeID, trinketBasePrice, trinketUnidentifiedName.c_str(), spellcastingItemAttackSpellSpells[spellIndex]);
+			itemDef.trinket.charges = defaultTrinketCharges;
 			this->itemDefs.emplace_back(std::move(itemDef));
 		}
 
@@ -197,6 +210,7 @@ void ItemLibrary::init(const ExeData &exeData)
 
 			const std::string fullName = trinketNames[i] + " " + defensiveSpellNames[spellIndex];
 			itemDef.trinket.init(fullName.c_str(), trinketTypeID, trinketBasePrice, trinketUnidentifiedName.c_str(), spellcastingItemDefensiveSpellSpells[spellIndex]);
+			itemDef.trinket.charges = defaultTrinketCharges;
 			this->itemDefs.emplace_back(std::move(itemDef));
 		}
 
@@ -207,6 +221,7 @@ void ItemLibrary::init(const ExeData &exeData)
 
 			const std::string fullName = trinketNames[i] + " " + miscSpellNames[spellIndex];
 			itemDef.trinket.init(fullName.c_str(), trinketTypeID, trinketBasePrice, trinketUnidentifiedName.c_str(), spellcastingItemMiscSpellSpells[spellIndex]);
+			itemDef.trinket.charges = defaultTrinketCharges;
 			this->itemDefs.emplace_back(std::move(itemDef));
 		}
 	}
@@ -233,6 +248,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const ItemMaterialDefinitionID materialDefID = -1; // @todo: for loop over all materials
 		const WeaponAnimationDefinitionID weaponAnimDefID = meleeWeaponID;
 		itemDef.weapon.initMelee(weaponName, weaponTypeID, weightKg, basePrice, damageMin, damageMax, handCount, materialDefID, weaponAnimDefID);
+		itemDef.weapon.conditionCode = static_cast<uint16_t>(weightOriginal);
 
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
@@ -253,6 +269,7 @@ void ItemLibrary::init(const ExeData &exeData)
 		const ItemMaterialDefinitionID materialDefID = -1; // @todo: for loop over all materials
 		const WeaponAnimationDefinitionID weaponAnimDefID = rangedWeaponID;
 		itemDef.weapon.initRanged(weaponName, weaponTypeID, weightKg, basePrice, damageMin, damageMax, materialDefID, weaponAnimDefID);
+		itemDef.weapon.conditionCode = static_cast<uint16_t>(weightOriginal);
 
 		this->itemDefs.emplace_back(std::move(itemDef));
 	}
@@ -262,6 +279,112 @@ void ItemLibrary::init(const ExeData &exeData)
 	goldItemDef.init(ItemType::Gold);
 	goldItemDef.gold.init(exeData.items.goldPiece.c_str(), exeData.items.bagOfGoldPieces.c_str());
 	this->itemDefs.emplace_back(std::move(goldItemDef));
+
+	this->baseDefinitionCount = static_cast<int>(this->itemDefs.size());
+}
+
+int ItemLibrary::getBaseCount() const
+{
+	return this->baseDefinitionCount;
+}
+
+ItemDefinitionID ItemLibrary::addDefinition(ItemDefinition &&itemDef)
+{
+	const ItemDefinitionID id = static_cast<ItemDefinitionID>(this->itemDefs.size());
+	this->itemDefs.emplace_back(std::move(itemDef));
+	return id;
+}
+
+ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
+{
+	for (int i = this->baseDefinitionCount; i < static_cast<int>(this->itemDefs.size()); i++)
+	{
+		const ItemDefinition &existing = this->itemDefs[i];
+		if ((existing.type != itemDef.type) ||
+			(existing.isStackable != itemDef.isStackable) ||
+			(existing.isEquippable != itemDef.isEquippable) ||
+			(existing.isArtifact != itemDef.isArtifact))
+		{
+			continue;
+		}
+
+		bool same = false;
+		switch (itemDef.type)
+		{
+		case ItemType::Accessory:
+			same = (std::strcmp(existing.accessory.name, itemDef.accessory.name) == 0) &&
+				(existing.accessory.typeID == itemDef.accessory.typeID) &&
+				(std::strcmp(existing.accessory.unidentifiedName, itemDef.accessory.unidentifiedName) == 0) &&
+				(existing.accessory.materialDefID == itemDef.accessory.materialDefID) &&
+				(existing.accessory.basePrice == itemDef.accessory.basePrice) &&
+				(existing.accessory.attributeID == itemDef.accessory.attributeID) &&
+				(existing.accessory.armorClass == itemDef.accessory.armorClass);
+			break;
+		case ItemType::Armor:
+			same = (std::strcmp(existing.armor.name, itemDef.armor.name) == 0) &&
+				(existing.armor.typeID == itemDef.armor.typeID) &&
+				(existing.armor.materialType == itemDef.armor.materialType) &&
+				(existing.armor.armorClass == itemDef.armor.armorClass) &&
+				(existing.armor.basePrice == itemDef.armor.basePrice) &&
+				(existing.armor.plateMaterialDefID == itemDef.armor.plateMaterialDefID) &&
+				(existing.armor.conditionCode == itemDef.armor.conditionCode) &&
+				(existing.armor.enchantAttribute == itemDef.armor.enchantAttribute) &&
+				(existing.armor.enchantSpell == itemDef.armor.enchantSpell);
+			break;
+		case ItemType::Consumable:
+			same = (std::strcmp(existing.consumable.name, itemDef.consumable.name) == 0) &&
+				(existing.consumable.typeID == itemDef.consumable.typeID) &&
+				(existing.consumable.basePrice == itemDef.consumable.basePrice) &&
+				(existing.consumable.spellID == itemDef.consumable.spellID);
+			break;
+		case ItemType::Gold:
+			same = (std::strcmp(existing.gold.nameSingular, itemDef.gold.nameSingular) == 0);
+			break;
+		case ItemType::Misc:
+			same = (std::strcmp(existing.misc.name, itemDef.misc.name) == 0) &&
+				(existing.misc.typeID == itemDef.misc.typeID);
+			break;
+		case ItemType::Shield:
+			same = (std::strcmp(existing.shield.name, itemDef.shield.name) == 0) &&
+				(existing.shield.armorTypeID == itemDef.shield.armorTypeID) &&
+				(existing.shield.armorClass == itemDef.shield.armorClass) &&
+				(existing.shield.basePrice == itemDef.shield.basePrice) &&
+				(existing.shield.conditionCode == itemDef.shield.conditionCode) &&
+				(existing.shield.enchantAttribute == itemDef.shield.enchantAttribute) &&
+				(existing.shield.enchantSpell == itemDef.shield.enchantSpell) &&
+				(existing.shield.materialIndex == itemDef.shield.materialIndex);
+			break;
+		case ItemType::Trinket:
+			same = (std::strcmp(existing.trinket.name, itemDef.trinket.name) == 0) &&
+				(existing.trinket.typeID == itemDef.trinket.typeID) &&
+				(existing.trinket.basePrice == itemDef.trinket.basePrice) &&
+				(existing.trinket.spellID == itemDef.trinket.spellID) &&
+				(existing.trinket.charges == itemDef.trinket.charges);
+			break;
+		case ItemType::Weapon:
+			same = (std::strcmp(existing.weapon.name, itemDef.weapon.name) == 0) &&
+				(existing.weapon.typeID == itemDef.weapon.typeID) &&
+				(existing.weapon.basePrice == itemDef.weapon.basePrice) &&
+				(existing.weapon.damageMin == itemDef.weapon.damageMin) &&
+				(existing.weapon.damageMax == itemDef.weapon.damageMax) &&
+				(existing.weapon.handCount == itemDef.weapon.handCount) &&
+				(existing.weapon.isRanged == itemDef.weapon.isRanged) &&
+				(existing.weapon.materialDefID == itemDef.weapon.materialDefID) &&
+				(existing.weapon.weaponAnimDefID == itemDef.weapon.weaponAnimDefID) &&
+				(existing.weapon.conditionCode == itemDef.weapon.conditionCode) &&
+				(existing.weapon.enchantAttribute == itemDef.weapon.enchantAttribute) &&
+				(existing.weapon.enchantSpell == itemDef.weapon.enchantSpell);
+			break;
+		}
+
+		if (same)
+		{
+			return i;
+		}
+	}
+
+	ItemDefinition copy = itemDef;
+	return this->addDefinition(std::move(copy));
 }
 
 int ItemLibrary::getCount() const

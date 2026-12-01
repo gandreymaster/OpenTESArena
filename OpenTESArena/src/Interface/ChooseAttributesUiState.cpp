@@ -10,6 +10,7 @@
 #include "../Input/InputActionMapName.h"
 #include "../Input/InputActionName.h"
 #include "../Interface/CinematicLibrary.h"
+#include "../Items/ItemLibrary.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../UI/FontLibrary.h"
 #include "../UI/Surface.h"
@@ -104,9 +105,12 @@ namespace
 		Span<PrimaryAttribute> attributesView = attributes.getView();
 		PrimaryAttribute &attribute = attributesView[attributeIndex];
 
+		const int oldEnduranceHpMod = (attributeIndex == 5) ? ArenaPlayerUtils::calculateBonusToHealth(attribute.maxValue) : 0;
+
 		if (up)
 		{
-			if (charCreationState.bonusPoints == 0)
+			// 1194:138E (newgame.rs:896): attributes cap at 100 during creation.
+			if ((charCreationState.bonusPoints == 0) || (attribute.maxValue >= 100))
 			{
 				return;
 			}
@@ -125,6 +129,12 @@ namespace
 			changedPoints[attributeIndex]--;
 			charCreationState.bonusPoints++;
 			attribute.maxValue--;
+		}
+
+		if (attributeIndex == 5)
+		{
+			const int newEnduranceHpMod = ArenaPlayerUtils::calculateBonusToHealth(attribute.maxValue);
+			charCreationState.maxHealth = std::max(charCreationState.maxHealth + (newEnduranceHpMod - oldEnduranceHpMod), 26);
 		}
 
 		UiManager &uiManager = game.uiManager;
@@ -544,13 +554,14 @@ void ChooseAttributesUI::randomizeStats(CharacterCreationState &charCreationStat
 
 	for (PrimaryAttribute &attribute : charCreationState.attributes.getView())
 	{
-		const int addedValue = ChooseAttributesUiModel::rollClassic(ChooseAttributesUiModel::PrimaryAttributeRandomMax, arenaRandom);
-		attribute.maxValue += addedValue;
+		// 1194:370C (character.rs:129): dice(20) + 1 => 1..21 added to race base attribute.
+		const int addedValue = 1 + ChooseAttributesUiModel::rollClassic(ChooseAttributesUiModel::PrimaryAttributeRandomMax, arenaRandom);
+		attribute.maxValue = std::min(attribute.maxValue + addedValue, 100);
 	}
 
 	const PrimaryAttributes &primaryAttributes = charCreationState.attributes;
 	charCreationState.derivedAttributes = ArenaPlayerUtils::calculateTotalDerivedBonuses(primaryAttributes);
-	charCreationState.maxHealth = ArenaPlayerUtils::calculateMaxHealthPoints(charCreationState.charClassDefID, random);
+	charCreationState.maxHealth = ArenaPlayerUtils::calculateMaxHealthPoints(charCreationState.charClassDefID, primaryAttributes.endurance.maxValue, random);
 	charCreationState.maxStamina = ArenaPlayerUtils::calculateMaxStamina(primaryAttributes.strength.maxValue, primaryAttributes.endurance.maxValue);
 	charCreationState.maxSpellPoints = ArenaPlayerUtils::calculateMaxSpellPoints(charCreationState.charClassDefID, primaryAttributes.intelligence.maxValue);
 	charCreationState.gold = ArenaPlayerUtils::calculateStartingGold(random);
@@ -864,6 +875,25 @@ void ChooseAttributesUI::onDoneButtonSelected(MouseButtonType mouseButtonType)
 			Player &player = game.player;
 			player.init(std::string(name), male, raceDefID, charClassDefID, portraitIndex, attributes, maxHealth, maxStamina, maxSpellPoints,
 				gold, game.options.getMisc_GhostMode(), exeData, game.physicsSystem);
+
+			// 1194:26DC (newgame.rs): grant class starting weapon in slot 0 (Warrior: Broadsword 3, Thief: Shortsword 2, Mage: Dagger 1).
+			const int classIndex = charClassDef.originalClassIndex;
+			const ArenaWeaponTypeID startWeaponTypeID = (classIndex >= 0x0C) ? 3 : ((classIndex >= 6) ? 2 : 1);
+			const ItemLibrary &itemLibrary = ItemLibrary::getInstance();
+			for (int i = 0; i < itemLibrary.getBaseCount(); i++)
+			{
+				const ItemDefinition &def = itemLibrary.getDefinition(i);
+				if ((def.type == ItemType::Weapon) && (def.weapon.typeID == startWeaponTypeID) && (def.weapon.materialDefID < 0))
+				{
+					const int slotIndex = player.inventory.insert(i, 1, true);
+					if (slotIndex >= 0)
+					{
+						player.inventory.getSlot(slotIndex).isEquipped = true;
+						player.setWeaponAnimationFromItem(i);
+					}
+					break;
+				}
+			}
 
 			// Face west so we don't start looking at a wall.
 			player.setCameraFrameFromAngles(CardinalDirection::DegreesWest, 0.0);

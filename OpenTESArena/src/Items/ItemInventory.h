@@ -31,7 +31,8 @@ public:
 	bool findFirstValidSlotDefIf(const ItemDefinitionPredicate &predicate, int *outIndex) const;
 	bool findLastSlot(ItemDefinitionID defID, int *outIndex) const;
 
-	void insert(ItemDefinitionID defID, int stackAmount = 1);
+	int insert(ItemDefinitionID defID, int stackAmount = 1, bool identified = true);
+	int insertCopy(const ItemInstance &item);
 	void compact();
 	void clear();
 };

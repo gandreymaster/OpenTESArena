@@ -67,7 +67,21 @@ struct EntityInitInfo
 	int interiorLevelIndex;
 	int guardType;
 	std::optional<int> spellIndex;
+	int spellVisualIndex; // fx_*.cfa / exp_*.cfa slot chosen for this spell. -1 if none.
+	bool isEnemySpell;
+	EntityInstanceID casterEntityInstID;
+	int casterLevel;
+	int bowDamage;
+	int bowMaterialIndex;
+	bool bowIsMagic;
+	bool bowIsArtifact;
+	// Wanderlight (29CF:0270). Radius in voxels, 0 uses the projectile's usual light.
+	// secondsRemaining >= 0 marks a light ball: it does not strike or explode.
+	double lightBallRadius;
+	double lightBallSeconds;
 	std::string spawnSfxName;
+	bool hasLevelPlacementVoxel;
+	WorldInt2 levelPlacementVoxelXZ;
 
 	EntityInitInfo();
 };
@@ -90,7 +104,12 @@ struct EntityEnemyBehaviorState
 	EntityEnemyBehaviorStateType type;
 	double secondsTillNextCreatureSound;
 	double secondsTillNextAttack;
+	double secondsTillNextSpell;
+	double wanderTurnSeconds;
 	bool hasAttemptedHit;
+	bool peaceful; // 2AA1:07A4. Actor flag 4000h: a quest target that gave up no longer fights.
+	bool dormantFlat; // 25CA:0271. Quest flat standing still until the player comes within 320h.
+	int carriedKeyID; // 25CA:0233. Key from a '+' trigger on the flat's square, dropped on corpse loot.
 
 	EntityEnemyBehaviorState();
 };
@@ -137,7 +156,17 @@ struct EntityCombatState
 	bool isDead;
 	bool hasBeenLootedBefore; // For awarding gold from creature corpse.
 
-	double health; // Don't need max health yet since monsters can't heal.
+	double health;
+	int maxHealth; // Rolled hit points. Creature experience uses this, not the table maximum.
+	int currentSpellPoints; // 0000:1FA2: human enemy spellcaster SP pool.
+	double regenTickSeconds; // 1194:8EA9: Troll / Lich / Vampire HP regeneration accumulator.
+	int burnDamagePerSecond;
+	double burnSecondsRemaining;
+	double burnTickSeconds;
+	double silenceSecondsRemaining;
+	double paralysisSecondsRemaining;
+	int strengthDrainAmount;
+	double strengthDrainSecondsRemaining;
 
 	EntityCombatState();
 
@@ -147,14 +176,28 @@ struct EntityCombatState
 struct EntitySpellState
 {
 	int spellIndex;
+	int visualIndex;
+	bool isEnemySpell;
+	EntityInstanceID casterEntityInstID;
+	int casterLevel;
+	int bowDamage;
+	int bowMaterialIndex;
+	bool bowIsMagic;
+	bool bowIsArtifact;
+	double lightRadius;
+	double secondsRemaining; // >= 0: a Wanderlight ball counting down. -1 otherwise.
 
 	EntitySpellState();
+
+	bool isLightBall() const;
 };
 
 struct EntityDialogueState
 {
 	bool isMale;
 	bool hasBeenIntroduced;
+	// 0000:2054: bit 8 of the person's record. General rumors need it set.
+	bool knowsGeneralRumors;
 
 	EntityDialogueState();
 };
@@ -228,6 +271,7 @@ private:
 	// to be zero-based because these are in addition to ones in the entity definition library.
 	// @todo: separate EntityAnimationDefinition from EntityDefinition?
 	std::unordered_map<EntityDefID, EntityDefinition> entityDefs;
+	double creatureSoundGlobalCooldown = 0.0;
 
 	EntityDefID addEntityDef(EntityDefinition &&def, const EntityDefinitionLibrary &defLibrary);
 	EntityDefID getOrAddEntityDefID(const EntityDefinition &def, const EntityDefinitionLibrary &defLibrary);
@@ -255,10 +299,17 @@ private:
 	std::string getCreatureSoundFilename(const EntityDefID defID) const;
 	void updateCreatureSounds(double dt, const WorldDouble3 &playerPosition, Random &random, AudioManager &audioManager);
 	void updateFadedElevatedPlatforms(EntityChunk &entityChunk, const VoxelChunk &voxelChunk, double ceilingScale, JPH::PhysicsSystem &physicsSystem);
-	void updateDeathStates(JPH::PhysicsSystem &physicsSystem, AudioManager &audioManager);
-	void updateVfx(WorldDouble3 playerPosition, double ceilingScale, const VoxelChunkManager &voxelChunkManager);
+	void updateDeathStates(JPH::PhysicsSystem &physicsSystem, AudioManager &audioManager, Game &game);
+
+	void updateVfx(double dt, WorldDouble3 playerPosition, double ceilingScale, const VoxelChunkManager &voxelChunkManager);
 public:
+	Span<const EntityInstanceID> getPendingDestroyEntityIDs() const;
+	bool isEntityInDeathState(EntityInstanceID entityInstID) const;
+	WorldInt3 getEntityRemovalVoxel(const EntityInstance &entityInst, double ceilingScale) const;
+
 	const EntityDefinition &getEntityDef(EntityDefID defID) const;
+	// Copies a level-info definition into this scene so another instance can be spawned.
+	EntityDefID adoptEntityDef(const EntityDefinition &def);
 	EntityDefID findEntityDefIdIf(const EntityDefinitionPredicate &predicate) const;
 	EntityInstanceID getEntityFromPhysicsBodyID(JPH::BodyID bodyID) const;
 

@@ -1,20 +1,28 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 #include "CharacterSheetUiMVC.h"
 #include "../Assets/ArenaPaletteName.h"
 #include "../Assets/ArenaPortraitUtils.h"
 #include "../Assets/ArenaTextureName.h"
+#include "../Assets/BinaryAssetLibrary.h"
+#include "../Assets/TextureBuilder.h"
 #include "../Assets/TextureManager.h"
+#include "../Assets/TextureUtils.h"
 #include "../Game/Game.h"
+#include "../Items/ArenaItemUtils.h"
 #include "../Items/ItemLibrary.h"
 #include "../Player/Player.h"
+#include "../UI/TextRenderUtils.h"
+#include "../UI/UiTextBox.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../Stats/CharacterRaceLibrary.h"
 #include "../Rendering/ArenaRenderUtils.h"
 
 #include "components/debug/Debug.h"
+#include "components/utilities/Span.h"
 #include "components/utilities/String.h"
 
 CharacterEquipmentPresentationState::CharacterEquipmentPresentationState()
@@ -84,7 +92,14 @@ std::string CharacterSheetUiModel::getPlayerClassName(Game &game)
 
 DerivedAttributes CharacterSheetUiModel::getPlayerDerivedAttributes(Game &game)
 {
-	return ArenaPlayerUtils::calculateTotalDerivedBonuses(game.player.primaryAttributes);
+	PrimaryAttributes currentAttributes = game.player.primaryAttributes;
+	Span<PrimaryAttribute> currentView = currentAttributes.getView();
+	for (int i = 0; i < currentView.getCount(); i++)
+	{
+		currentView[i].maxValue = game.player.getAttributeCurrent(i);
+	}
+
+	return ArenaPlayerUtils::calculateTotalDerivedBonuses(currentAttributes);
 }
 
 std::string CharacterSheetUiModel::getPlayerExperience(Game &game)
@@ -546,6 +561,110 @@ TextureAsset CharacterSheetUiView::getWeaponTextureAsset(Game &game)
 	return ArenaPortraitUtils::getWeapon(playerEquippedWeaponItemDef.weapon.typeID, player.male);
 }
 
+static int ArmorMetal(const ItemDefinition &itemDef)
+{
+	if ((itemDef.type == ItemType::Armor) && (itemDef.armor.plateMaterialDefID >= 0) && (itemDef.armor.plateMaterialDefID < 8))
+	{
+		return itemDef.armor.plateMaterialDefID;
+	}
+
+	if ((itemDef.type == ItemType::Shield) && (itemDef.shield.materialIndex >= 0) && (itemDef.shield.materialIndex < 8))
+	{
+		return itemDef.shield.materialIndex;
+	}
+
+	return -1;
+}
+
+static uint8_t RecoloredArmorIndex(uint8_t index, int material, uint8_t start)
+{
+	if (material == 2)
+	{
+		if ((index >= 0xEE) && (index < 0xF5))
+		{
+			return static_cast<uint8_t>(start + (index - 0xEE));
+		}
+
+		if ((index >= 0xF5) && (index < 0xFA))
+		{
+			return static_cast<uint8_t>(0x80 + (index - 0xF5));
+		}
+
+		return index;
+	}
+
+	if ((index >= 0xEE) && (index < 0xFB))
+	{
+		return static_cast<uint8_t>(start + (index - 0xEE));
+	}
+
+	return index;
+}
+
+static UiTextureID ColoredArmorTexture(Game &game, const TextureAsset &textureAsset, int material)
+{
+	struct CachedArmorTexture
+	{
+		std::string filename;
+		int index;
+		int material;
+		UiTextureID textureID;
+	};
+
+	static std::vector<CachedArmorTexture> cache;
+	for (const CachedArmorTexture &entry : cache)
+	{
+		if ((entry.filename == textureAsset.filename) && (entry.index == textureAsset.index) && (entry.material == material))
+		{
+			return entry.textureID;
+		}
+	}
+
+	TextureManager &textureManager = game.textureManager;
+	Renderer &renderer = game.renderer;
+	const TextureAsset paletteAsset = CharacterSheetUiView::getPaletteTextureAsset();
+	const std::optional<PaletteID> paletteID = textureManager.tryGetPaletteID(paletteAsset);
+	const std::optional<TextureBuilderID> textureBuilderID = textureManager.tryGetTextureBuilderID(textureAsset);
+	if (!paletteID.has_value() || !textureBuilderID.has_value())
+	{
+		return game.uiManager.getOrAddTexture(textureAsset, paletteAsset, textureManager, renderer);
+	}
+
+	const TextureBuilder &source = textureManager.getTextureBuilderHandle(*textureBuilderID);
+	if (source.bytesPerTexel != 1)
+	{
+		return game.uiManager.getOrAddTexture(textureAsset, paletteAsset, textureManager, renderer);
+	}
+
+	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+	const uint8_t start = exeData.equipment.armorMaterialPaletteStarts[material];
+	const Span2D<const uint8_t> srcTexels = source.getTexels8();
+	std::vector<uint8_t> texels(static_cast<size_t>(srcTexels.getWidth() * srcTexels.getHeight()));
+	for (int y = 0; y < srcTexels.getHeight(); y++)
+	{
+		for (int x = 0; x < srcTexels.getWidth(); x++)
+		{
+			texels[static_cast<size_t>((y * srcTexels.getWidth()) + x)] = RecoloredArmorIndex(srcTexels.get(x, y), material, start);
+		}
+	}
+
+	TextureBuilder colored;
+	colored.initPaletted(srcTexels.getWidth(), srcTexels.getHeight(), texels.data());
+	const UiTextureID textureID = renderer.createUiTexture(colored.width, colored.height);
+	if ((textureID < 0) || !renderer.populateUiTexture(textureID, colored.bytes, &textureManager.getPaletteHandle(*paletteID)))
+	{
+		return game.uiManager.getOrAddTexture(textureAsset, paletteAsset, textureManager, renderer);
+	}
+
+	CachedArmorTexture entry;
+	entry.filename = textureAsset.filename;
+	entry.index = textureAsset.index;
+	entry.material = material;
+	entry.textureID = textureID;
+	cache.emplace_back(std::move(entry));
+	return textureID;
+}
+
 CharacterEquipmentPresentationState CharacterSheetUiView::getEquipmentPresentationState(Game &game)
 {
 	UiManager &uiManager = game.uiManager;
@@ -579,7 +698,7 @@ CharacterEquipmentPresentationState CharacterSheetUiView::getEquipmentPresentati
 	const ItemDefinitionID weaponItemDefID = CharacterSheetUiModel::getEquippedWeaponItemDefID(game);
 	const ItemDefinitionID shieldItemDefID = CharacterSheetUiModel::getEquippedShieldItemDefID(game);
 
-	auto getOrAddTextureIfEquipped = [&uiManager, &paletteTextureAsset, &textureManager, &renderer](const TextureAsset &textureAsset, ItemDefinitionID itemDefID)
+	auto getOrAddTextureIfEquipped = [&game, &uiManager, &paletteTextureAsset, &textureManager, &renderer](const TextureAsset &textureAsset, ItemDefinitionID itemDefID)
 	{
 		if (itemDefID < 0)
 		{
@@ -587,6 +706,12 @@ CharacterEquipmentPresentationState CharacterSheetUiView::getEquipmentPresentati
 		}
 
 		DebugAssert(!textureAsset.filename.empty());
+		const int metal = ArmorMetal(ItemLibrary::getInstance().getDefinition(itemDefID));
+		if (metal >= 0)
+		{
+			return ColoredArmorTexture(game, textureAsset, metal);
+		}
+
 		return uiManager.getOrAddTexture(textureAsset, paletteTextureAsset, textureManager, renderer);
 	};
 
@@ -702,4 +827,39 @@ void CharacterSheetUiView::createOrUpdateEquipmentUiElements(const char *element
 	updateElementIfValid(feetArmorImageElementInstID, equipmentPresentationState.isFeetArmorEquipped, equipmentPresentationState.feetArmorPosition, CharacterSheetUiView::FeetArmorDrawOrder, equipmentPresentationState.feetArmorTextureID);
 	updateElementIfValid(weaponImageElementInstID, equipmentPresentationState.isWeaponEquipped, equipmentPresentationState.weaponPosition, CharacterSheetUiView::WeaponDrawOrder, equipmentPresentationState.weaponTextureID);
 	updateElementIfValid(shieldImageElementInstID, equipmentPresentationState.isShieldEquipped, equipmentPresentationState.shieldPosition, CharacterSheetUiView::ShieldDrawOrder, equipmentPresentationState.shieldTextureID);
+
+	const Player &player = game.player;
+	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+	const uint16_t *armorClassPositions = player.male ? exeData.ui.maleArmorClassPositions : exeData.ui.femaleArmorClassPositions;
+	for (int location = 0; location < 7; location++)
+	{
+		const std::string elementName = std::string(elementPrefix) + "ArmorClass" + std::to_string(location);
+		const int armorClass = ArenaItemUtils::getLocationArmorClass(player, location, exeData);
+		// 1194:48F5. Zero and positive numbers use "+%u". Negative uses "%d".
+		const std::string text = (armorClass < 0) ? std::to_string(armorClass) : ("+" + std::to_string(armorClass));
+		UiElementInstanceID elementInstID = uiManager.getElementByName(elementName.c_str());
+		if (elementInstID < 0)
+		{
+			UiElementInitInfo textElementInitInfo;
+			textElementInitInfo.name = elementName;
+			// 1194:76B4 draws palette C3h one pixel left of 8Ah.
+			textElementInitInfo.position = Int2(static_cast<int>(armorClassPositions[location * 2]) - 1, armorClassPositions[(location * 2) + 1]);
+			textElementInitInfo.pivotType = UiPivotType::TopLeft;
+			textElementInitInfo.drawOrder = CharacterSheetUiView::ShieldDrawOrder + 1;
+
+			UiTextBoxInitInfo textInitInfo;
+			textInitInfo.worstCaseText = "+99";
+			textInitInfo.text = text;
+			textInitInfo.fontName = ArenaFontName::Teeny;
+			textInitInfo.defaultColor = Color(0, 210, 0);
+			textInitInfo.alignment = TextAlignment::TopLeft;
+			textInitInfo.shadowInfo = TextRenderShadowInfo(1, 0, Color(35, 35, 35));
+			elementInstID = uiManager.createTextBox(textElementInitInfo, textInitInfo, contextInstID, renderer);
+		}
+
+		if (elementInstID >= 0)
+		{
+			uiManager.setTextBoxText(elementInstID, text.c_str());
+		}
+	}
 }

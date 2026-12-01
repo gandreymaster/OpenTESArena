@@ -49,6 +49,6 @@ public:
 
 	void loadScene(Renderer &renderer);
 	void update(const RenderCamera &camera, bool nightLightsAreActive, bool isFogActive, bool playerHasLight,
-		const EntityChunkManager &entityChunkManager, Renderer &renderer);
+		double playerLightScale, const EntityChunkManager &entityChunkManager, Renderer &renderer);
 	void unloadScene(Renderer &renderer);
 };

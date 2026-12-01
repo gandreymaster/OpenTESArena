@@ -183,8 +183,8 @@ private:
 		std::vector<EntryType> &listeners, std::vector<int> &freedListenerIndices);
 	
 	void handleHeldInputs(Game &game, Span<const InputActionMap*> activeMaps,
-		Span<const InputActionListenerEntry*> enabledInputActionListeners,
-		Span<const MouseButtonHeldListenerEntry*> enabledMouseButtonHeldListeners,
+		Span<const InputActionListenerEntry> enabledInputActionListeners,
+		Span<const MouseButtonHeldListenerEntry> enabledMouseButtonHeldListeners,
 		uint32_t mouseState, Int2 mousePosition, double dt);
 public:
 	InputManager();

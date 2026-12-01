@@ -1,10 +1,14 @@
 #include "ImageUiState.h"
 #include "../Game/Game.h"
+#include "../Rendering/ArenaRenderUtils.h"
+#include "../UI/FontLibrary.h"
+#include "../UI/UiTextBox.h"
 
 ImageUiInitInfo::ImageUiInitInfo()
 {
 	this->secondsToDisplay = 0.0;
 	this->callback = []() { };
+	this->overlayTopY = 50;
 }
 
 void ImageUiInitInfo::init(const std::string &paletteName, const std::string &textureName, double secondsToDisplay, const ImageFinishedCallback &callback)
@@ -14,6 +18,16 @@ void ImageUiInitInfo::init(const std::string &paletteName, const std::string &te
 	this->textureName = textureName;
 	this->secondsToDisplay = secondsToDisplay;
 	this->callback = callback;
+	this->overlayText.clear();
+	this->overlayPaletteColorIndex = std::nullopt;
+	this->overlayTopY = 50;
+}
+
+void ImageUiInitInfo::setOverlayText(const std::string &text, int paletteColorIndex, int topY)
+{
+	this->overlayText = text;
+	this->overlayPaletteColorIndex = paletteColorIndex;
+	this->overlayTopY = topY;
 }
 
 ImageUiState::ImageUiState()
@@ -55,6 +69,35 @@ void ImageUI::create(Game &game)
 	UiElementInitInfo imageElementInitInfo;
 	imageElementInitInfo.name = "Image";
 	uiManager.createImage(imageElementInitInfo, imageTextureID, state.contextInstID, renderer);
+
+	if (!state.initInfo.overlayText.empty())
+	{
+		Color textColor = Colors::White;
+		if (state.initInfo.overlayPaletteColorIndex.has_value())
+		{
+			const std::optional<PaletteID> paletteID = textureManager.tryGetPaletteID(state.initInfo.paletteName.c_str());
+			const int colorIndex = *state.initInfo.overlayPaletteColorIndex;
+			if (paletteID.has_value() && (colorIndex >= 0) && (colorIndex < 256))
+			{
+				const Palette &palette = textureManager.getPaletteHandle(*paletteID);
+				textColor = palette[colorIndex];
+			}
+		}
+
+		UiElementInitInfo textElementInitInfo;
+		textElementInitInfo.name = "OverlayText";
+		textElementInitInfo.position = Int2(ArenaRenderUtils::SCREEN_WIDTH / 2, state.initInfo.overlayTopY);
+		textElementInitInfo.pivotType = UiPivotType::Top;
+		textElementInitInfo.drawOrder = 1;
+
+		UiTextBoxInitInfo textBoxInitInfo;
+		textBoxInitInfo.text = state.initInfo.overlayText;
+		textBoxInitInfo.fontName = "ARENAFNT.DAT";
+		textBoxInitInfo.defaultColor = textColor;
+		textBoxInitInfo.alignment = TextAlignment::TopCenter;
+		textBoxInitInfo.lineSpacing = 2;
+		uiManager.createTextBox(textElementInitInfo, textBoxInitInfo, state.contextInstID, renderer);
+	}
 
 	game.setCursorOverride(std::nullopt);
 	uiManager.setElementActive(game.cursorImageElementInstID, false);

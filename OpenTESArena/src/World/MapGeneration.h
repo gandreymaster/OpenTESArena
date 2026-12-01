@@ -207,4 +207,12 @@ namespace MapGeneration
 		Span<LevelDefinition> &outLevelDefs, LevelInfoDefinition *outLevelInfoDef);
 	void readMifTriggers(Span<const MIFLevel> levels, const INFFile &inf,
 		Span<LevelDefinition> &outLevelDefs, LevelInfoDefinition *outLevelInfoDef);
+
+	// The levels' TARG squares (C6E5), for the artifact chest and province quest flats.
+	void readMifTargets(Span<const MIFLevel> levels, Span<LevelDefinition> &outLevelDefs);
+
+	// The rescue quest's person flats (*ITEM 11 and 12) in a dungeon's INF.
+	void readQuestPersonDefs(const INFFile &inf, ArenaInteriorType interiorType,
+		const CharacterClassLibrary &charClassLibrary, const EntityDefinitionLibrary &entityDefLibrary,
+		const BinaryAssetLibrary &binaryAssetLibrary, TextureManager &textureManager, LevelInfoDefinition *outLevelInfoDef);
 }

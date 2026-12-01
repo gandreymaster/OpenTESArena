@@ -2,6 +2,7 @@
 
 #include "SDL_events.h"
 
+#include "CommonUiMVC.h"
 #include "GameWorldUiMVC.h"
 #include "GameWorldUiState.h"
 #include "LoadSaveUiState.h"
@@ -9,10 +10,16 @@
 #include "OptionsUiState.h"
 #include "PauseMenuUiMVC.h"
 #include "PauseMenuUiState.h"
+#include "../Assets/BinaryAssetLibrary.h"
 #include "../Audio/MusicLibrary.h"
 #include "../Game/Game.h"
+#include "../Game/SaveManager.h"
+#include "../Input/InputActionName.h"
 #include "../Player/Player.h"
 #include "../Stats/CharacterClassLibrary.h"
+#include "../UI/UiPivotType.h"
+
+#include "components/utilities/String.h"
 
 namespace
 {
@@ -27,6 +34,7 @@ namespace
 	constexpr char MusicTextBoxElementName[] = "PauseMenuMusicTextBox";
 
 	constexpr char OptionsButtonImageElementName[] = "PauseMenuOptionsButtonImage";
+	constexpr char ContextName_PausePopUp[] = "PauseMenuPopUp";
 
 	constexpr double VOLUME_MIN = 0.0;
 	constexpr double VOLUME_MAX = 1.0;
@@ -37,6 +45,7 @@ PauseMenuUiState::PauseMenuUiState()
 {
 	this->game = nullptr;
 	this->contextInstID = -1;
+	this->popUpContextInstID = -1;
 	this->statusBarsTextureID = -1;
 	this->optionsButtonTextureID = -1;
 }
@@ -82,6 +91,12 @@ void PauseMenuUI::create(Game &game)
 	const UiLibrary &uiLibrary = UiLibrary::getInstance();
 	const UiContextDefinition &contextDef = uiLibrary.getDefinition(PauseMenuUI::ContextName);
 	state.contextInstID = uiManager.createContext(contextDef, inputManager, textureManager, renderer);
+
+	UiContextInitInfo popUpContextInitInfo;
+	popUpContextInitInfo.name = ContextName_PausePopUp;
+	popUpContextInitInfo.drawOrder = 3;
+	state.popUpContextInstID = uiManager.createContext(popUpContextInitInfo);
+	uiManager.setContextEnabled(state.popUpContextInstID, false);
 
 	UiElementInitInfo statusBarsImageElementInitInfo;
 	statusBarsImageElementInitInfo.name = StatusBarsImageElementName;
@@ -134,6 +149,12 @@ void PauseMenuUI::destroy()
 		state.contextInstID = -1;
 	}
 
+	if (state.popUpContextInstID >= 0)
+	{
+		uiManager.freeContext(state.popUpContextInstID, inputManager, renderer);
+		state.popUpContextInstID = -1;
+	}
+
 	state.freeTextures(renderer);
 }
 
@@ -181,6 +202,72 @@ void PauseMenuUI::onSaveGameButtonSelected(MouseButtonType mouseButtonType)
 {
 	PauseMenuUiState &state = PauseMenuUI::state;
 	Game &game = *state.game;
+
+	// 25FD:0002: refuse saving in a tavern, temple, or store.
+	if (!SaveManager::canSaveHere(game))
+	{
+		UiManager &uiManager = game.uiManager;
+		InputManager &inputManager = game.inputManager;
+		TextureManager &textureManager = game.textureManager;
+		Renderer &renderer = game.renderer;
+
+		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+		const std::string &rawText = exeData.ui.cannotSaveInBuilding;
+		const std::string wrappedText = String::distributeNewlines(rawText.empty() ? std::string("You cannot save here.") : rawText, 40);
+
+		uiManager.clearContextElements(state.popUpContextInstID, inputManager, renderer);
+		uiManager.setContextEnabled(state.popUpContextInstID, true);
+
+		UiElementInitInfo textElementInitInfo;
+		textElementInitInfo.name = "PauseMenuPopUpTextBox";
+		textElementInitInfo.position = Int2(ArenaRenderUtils::SCREEN_WIDTH / 2, ArenaRenderUtils::SCREEN_HEIGHT / 2);
+		textElementInitInfo.pivotType = UiPivotType::Middle;
+		textElementInitInfo.drawOrder = 1;
+
+		UiTextBoxInitInfo textInitInfo;
+		textInitInfo.text = wrappedText;
+		textInitInfo.fontName = ArenaFontName::Arena;
+		textInitInfo.defaultColor = Color(231, 215, 0);
+		textInitInfo.alignment = TextAlignment::MiddleCenter;
+		textInitInfo.lineSpacing = 1;
+		const UiElementInstanceID textElemID = uiManager.createTextBox(textElementInitInfo, textInitInfo, state.popUpContextInstID, renderer);
+		const Rect textRect = uiManager.getTransformGlobalRect(textElemID);
+
+		UiElementInitInfo bgElementInitInfo;
+		bgElementInitInfo.name = "PauseMenuPopUpImage";
+		bgElementInitInfo.position = textElementInitInfo.position;
+		bgElementInitInfo.pivotType = UiPivotType::Middle;
+		bgElementInitInfo.drawOrder = 0;
+		const UiTextureID bgTexID = uiManager.getOrAddTexture(UiTexturePatternType::Dark, textRect.width + 14, textRect.height + 12, textureManager, renderer);
+		uiManager.createImage(bgElementInitInfo, bgTexID, state.popUpContextInstID, renderer);
+
+		UiElementInitInfo backBtnElemInitInfo;
+		backBtnElemInitInfo.name = "PauseMenuPopUpBackButton";
+		backBtnElemInitInfo.sizeType = UiTransformSizeType::Manual;
+		backBtnElemInitInfo.size = Int2(ArenaRenderUtils::SCREEN_WIDTH, ArenaRenderUtils::SCREEN_HEIGHT);
+		backBtnElemInitInfo.drawOrder = 2;
+
+		UiButtonCallback closeCallback = [](MouseButtonType)
+		{
+			PauseMenuUiState &st = PauseMenuUI::state;
+			st.game->uiManager.setContextEnabled(st.popUpContextInstID, false);
+		};
+
+		UiButtonInitInfo backBtnInitInfo;
+		backBtnInitInfo.callback = closeCallback;
+		backBtnInitInfo.mouseButtonFlags = CommonUiView::PopUpMouseButtonTypeFlags;
+		uiManager.createButton(backBtnElemInitInfo, backBtnInitInfo, state.popUpContextInstID);
+
+		uiManager.addInputActionListener(InputActionName::Back, [closeCallback](const InputActionCallbackValues &values)
+		{
+			if (values.performed)
+			{
+				closeCallback(MouseButtonType::Left);
+			}
+		}, ContextName_PausePopUp, inputManager);
+		return;
+	}
+
 	LoadSaveUI::state.type = LoadSaveType::Save;
 	game.setNextContext(LoadSaveUI::ContextName);
 }
@@ -279,6 +366,11 @@ void PauseMenuUI::onBackInputAction(const InputActionCallbackValues &values)
 {
 	if (values.performed)
 	{
+		if (values.game.uiManager.isContextEnabled(ContextName_PausePopUp))
+		{
+			return;
+		}
+
 		PauseMenuUI::onResumeGameButtonSelected(MouseButtonType::Left);
 	}
 }

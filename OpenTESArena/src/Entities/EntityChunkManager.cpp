@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+
 #include "Jolt/Jolt.h"
 #include "Jolt/Physics/Body/BodyCreationSettings.h"
 #include "Jolt/Physics/Collision/Shape/CapsuleShape.h"
@@ -16,15 +19,20 @@
 #include "../Collision/PhysicsLayer.h"
 #include "../Combat/CombatLogic.h"
 #include "../Game/Game.h"
+#include "../Interface/GameWorldUiState.h"
 #include "../Items/ItemLibrary.h"
 #include "../Math/Constants.h"
 #include "../Math/RandomUtils.h"
 #include "../Math/Random.h"
+#include "../Player/ArenaPlayerUtils.h"
 #include "../Player/Player.h"
 #include "../Player/PlayerLogic.h"
 #include "../Player/WeaponAnimationLibrary.h"
 #include "../Rendering/Renderer.h"
+#include "../Spells/SpellCast.h"
+#include "../Stats/ArenaStatUtils.h"
 #include "../Stats/CharacterClassLibrary.h"
+#include "../Voxels/ArenaVoxelUtils.h"
 #include "../Voxels/VoxelChunk.h"
 #include "../Voxels/VoxelChunkManager.h"
 #include "../World/CardinalDirection.h"
@@ -39,14 +47,40 @@
 
 namespace
 {
-	constexpr double EnemyToPlayerDetectionMinDistance = 4.0;
-	constexpr double EnemyToPlayerDetectionMinDistanceSqr = EnemyToPlayerDetectionMinDistance * EnemyToPlayerDetectionMinDistance;
-	constexpr double EnemyToPlayerDetectionMaxDistance = 6.0;
+	constexpr double EnemyToPlayerDetectionCloseDistance = 4.0;
+	constexpr double EnemyToPlayerDetectionCloseDistanceSqr = EnemyToPlayerDetectionCloseDistance * EnemyToPlayerDetectionCloseDistance;
+	constexpr double EnemyToPlayerDetectionSightDistance = 10.0;
+	constexpr double EnemyToPlayerDetectionSightDistanceSqr = EnemyToPlayerDetectionSightDistance * EnemyToPlayerDetectionSightDistance;
+	constexpr double EnemyToPlayerDetectionMaxDistance = 14.0;
 	constexpr double EnemyToPlayerDetectionMaxDistanceSqr = EnemyToPlayerDetectionMaxDistance * EnemyToPlayerDetectionMaxDistance;
-	constexpr double EnemyToPlayerMeleeAttackMinDistance = 1.0;
+	// 0000:1E1C (actors.rs:847): actor_close threshold is 0xAA = 170 / 128 = 1.33 voxels.
+	constexpr double EnemyToPlayerMeleeAttackMinDistance = 1.33;
 	constexpr double EnemyToPlayerMeleeAttackMinDistanceSqr = EnemyToPlayerMeleeAttackMinDistance * EnemyToPlayerMeleeAttackMinDistance;
-	constexpr double EnemyToPlayerMeleeAttackMaxDistance = 1.15;
+	constexpr double EnemyToPlayerMeleeAttackMaxDistance = 1.45;
 	constexpr double EnemyToPlayerMeleeAttackMaxDistanceSqr = EnemyToPlayerMeleeAttackMaxDistance * EnemyToPlayerMeleeAttackMaxDistance;
+
+	// 0000:1CEE. People always lose the player. These creature ids keep attacking.
+	bool CreatureIgnoresInvisibility(const EntityDefinition &entityDef)
+	{
+		if ((entityDef.type != EntityDefinitionType::Enemy) || (entityDef.enemy.type != EnemyEntityDefinitionType::Creature))
+		{
+			return false;
+		}
+
+		const int creatureID = entityDef.enemy.creatureDefID + 1;
+		switch (creatureID)
+		{
+		case 0x0C:
+		case 0x0F:
+		case 0x14:
+		case 0x16:
+		case 0x17:
+		case 0x2A:
+			return true;
+		default:
+			return false;
+		}
+	}
 
 	bool TryCreatePhysicsCollider(const WorldDouble3 &feetPosition, double colliderHeight, bool isTransformStatic, bool hasBehavior, bool isSensor, JPH::PhysicsSystem &physicsSystem, JPH::BodyID *outBodyID)
 	{
@@ -165,6 +199,187 @@ namespace
 		return MeshUtils::getScaledVertexY(shapeYPos, voxelShapeDef.scaleType, ceilingScale);
 	}
 
+	// 0000:234B (actors.rs): checks whether any solid wall or closed door blocks line-of-sight between two XZ points at y = 1.
+	bool HasLineOfSightToPlayer(const WorldDouble2 &fromXZ, const WorldDouble2 &toXZ, const VoxelChunkManager &voxelChunkManager)
+	{
+		const Double2 delta = toXZ - fromXZ;
+		const double dist = delta.length();
+		if (dist < 0.25)
+		{
+			return true;
+		}
+
+		const int steps = std::max(static_cast<int>(std::ceil(dist * 3.0)), 1);
+		for (int i = 1; i < steps; i++)
+		{
+			const double t = static_cast<double>(i) / static_cast<double>(steps);
+			const WorldDouble2 sample = fromXZ + (delta * t);
+			const CoordDouble2 coord = VoxelUtils::worldPointToCoord(sample);
+			const VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+			if (chunk == nullptr)
+			{
+				continue;
+			}
+
+			const VoxelInt2 voxelXZ = VoxelUtils::pointToVoxel(coord.point);
+			if (!chunk->isValidVoxel(voxelXZ.x, 1, voxelXZ.y))
+			{
+				continue;
+			}
+
+			const VoxelTraitsDefID traitsDefID = chunk->traitsDefIDs.get(voxelXZ.x, 1, voxelXZ.y);
+			const ArenaVoxelType voxelType = chunk->traitsDefs[traitsDefID].type;
+			if ((voxelType == ArenaVoxelType::Wall) || (voxelType == ArenaVoxelType::Diagonal))
+			{
+				return false;
+			}
+
+			if (voxelType == ArenaVoxelType::Door)
+			{
+				int doorAnimInstIndex = -1;
+				if (!chunk->tryGetDoorAnimInstIndex(voxelXZ.x, 1, voxelXZ.y, &doorAnimInstIndex))
+				{
+					return false;
+				}
+				if (chunk->doorAnimInsts[doorAnimInstIndex].percentOpen < 0.5)
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	// 0000:1AC5 (actors.rs): enemy movement speed from Speed attribute on 256 scale: 20 + ((speed * 20) >> 8), normalized around 1.50 at speed 128.
+	double GetEnemyMoveSpeed(const EntityDefinition &entityDef, const GameState &gameState, const ExeData &exeData)
+	{
+		int speed256 = 128;
+		if (entityDef.type == EntityDefinitionType::Enemy)
+		{
+			if (entityDef.enemy.type == EnemyEntityDefinitionType::Creature)
+			{
+				const int creatureIndex = static_cast<int>(entityDef.enemy.creatureDefID);
+				if ((creatureIndex >= 0) && (creatureIndex < static_cast<int>(std::size(exeData.entities.creatureAttributes))))
+				{
+					speed256 = static_cast<int>(exeData.entities.creatureAttributes[creatureIndex][4]);
+				}
+			}
+			else
+			{
+				const int raceRow = (gameState.getProvinceDefinition().originalProvinceIndex % 8) * 2;
+				speed256 = static_cast<int>(exeData.entities.raceAttributes[raceRow][4]);
+			}
+		}
+
+		const int arenaUnitsPerFrame = 20 + ((speed256 * 20) >> 8);
+		return 2.75 * (static_cast<double>(arenaUnitsPerFrame) / 30.0);
+	}
+
+	// 2433 / movement.rs:178: hostile enemies open closed unlocked doors in front of them; locked doors remain shut.
+	void TryOpenUnlockedDoorForEnemy(const WorldDouble2 &posXZ, VoxelChunkManager &voxelChunkManager, AudioManager &audioManager, double ceilingScale)
+	{
+		const CoordDouble2 coord = VoxelUtils::worldPointToCoord(posXZ);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			return;
+		}
+
+		const VoxelInt2 voxelXZ = VoxelUtils::pointToVoxel(coord.point);
+		const VoxelInt3 doorVoxel(voxelXZ.x, 1, voxelXZ.y);
+		if (!chunk->isValidVoxel(doorVoxel.x, doorVoxel.y, doorVoxel.z))
+		{
+			return;
+		}
+
+		VoxelDoorDefID doorDefID;
+		if (!chunk->tryGetDoorDefID(doorVoxel.x, doorVoxel.y, doorVoxel.z, &doorDefID))
+		{
+			return;
+		}
+
+		int doorAnimInstIndex;
+		if (chunk->tryGetDoorAnimInstIndex(doorVoxel.x, doorVoxel.y, doorVoxel.z, &doorAnimInstIndex))
+		{
+			return; // Already opening/open.
+		}
+
+		// Locked doors (unless already unlocked via triggerInst) block enemies.
+		int triggerInstIndex;
+		const bool alreadyUnlocked = chunk->tryGetTriggerInstIndex(doorVoxel.x, doorVoxel.y, doorVoxel.z, &triggerInstIndex);
+		VoxelLockDefID lockDefID;
+		if (!alreadyUnlocked && chunk->tryGetLockDefID(doorVoxel.x, doorVoxel.y, doorVoxel.z, &lockDefID))
+		{
+			return;
+		}
+
+		VoxelDoorAnimationInstance newDoorAnimInst;
+		newDoorAnimInst.initOpening(doorVoxel.x, doorVoxel.y, doorVoxel.z, ArenaVoxelUtils::DOOR_ANIM_SPEED);
+		chunk->doorAnimInsts.emplace_back(std::move(newDoorAnimInst));
+
+		const VoxelDoorDefinition &doorDef = chunk->doorDefs[doorDefID];
+		const CoordDouble3 soundCoord(chunk->position, VoxelUtils::getVoxelCenter(doorVoxel, ceilingScale));
+		const WorldDouble3 soundPosition = VoxelUtils::coordToWorldPoint(soundCoord);
+		audioManager.playSoundOneShot(doorDef.openSoundDef.soundFilename, soundPosition);
+	}
+
+	bool HasAuthenticCreatureSpell(int creatureIndex, const ExeData &exeData)
+	{
+		if ((creatureIndex == 4) || (creatureIndex == 0x0A) || (creatureIndex == 0x0B))
+		{
+			return true;
+		}
+		else if ((creatureIndex >= 0x0E) && (creatureIndex <= 0x16))
+		{
+			const int tableIdx = creatureIndex - 0x0E;
+			const int count = static_cast<int>(exeData.entities.creatureSpecialSpellCounts[tableIdx]);
+			const int baseSpell = static_cast<int>(exeData.entities.creatureSpecialSpellIDs[tableIdx]);
+			return (count > 0) && (baseSpell >= 0) && (baseSpell < Player::StandardSpellCount);
+		}
+
+		return false;
+	}
+
+	// 1194:8CEE (creature.rs:527-541): authentic per-creature spell index lookup, or -1 if non-caster.
+	int PickAuthenticCreatureSpell(int creatureIndex, const ExeData &exeData, ArenaRandom &random)
+	{
+		int spellIndex = -1;
+		if (creatureIndex == 4)
+		{
+			spellIndex = 0x0C;
+		}
+		else if (creatureIndex == 0x0A)
+		{
+			spellIndex = 0x10;
+		}
+		else if (creatureIndex == 0x0B)
+		{
+			spellIndex = 0x3F;
+		}
+		else if ((creatureIndex >= 0x0E) && (creatureIndex <= 0x16))
+		{
+			const int tableIdx = creatureIndex - 0x0E;
+			const int count = static_cast<int>(exeData.entities.creatureSpecialSpellCounts[tableIdx]);
+			if (count > 0)
+			{
+				const int baseSpell = static_cast<int>(exeData.entities.creatureSpecialSpellIDs[tableIdx]);
+				spellIndex = baseSpell;
+				if ((count > 1) && ((baseSpell + count) <= Player::StandardSpellCount))
+				{
+					spellIndex = baseSpell + static_cast<int>(random.next() % count);
+				}
+			}
+		}
+
+		if ((spellIndex >= 0) && (spellIndex < Player::StandardSpellCount))
+		{
+			return spellIndex;
+		}
+
+		return -1;
+	}
+
 	// For NPC name generation.
 	bool GetStaticNpcPersonalityIsMale(ArenaNpcPersonalityType personalityType)
 	{
@@ -192,8 +407,8 @@ namespace
 
 	double GetEnemyNextWeaponSwingSeconds(Random &random)
 	{
-		// Arbitrary timing, tbd difficulty settings
-		return random.nextReal() * 0.75;
+		// 0000:1D3C (actors.rs:771): ~1/8 per frame chance at ~12 FPS (~0.28s average pause between swings).
+		return 0.10 + (random.nextReal() * 0.35);
 	}
 }
 
@@ -220,6 +435,18 @@ EntityInitInfo::EntityInitInfo()
 	this->interiorType = static_cast<ArenaInteriorType>(-1);
 	this->interiorLevelIndex = -1;
 	this->guardType = -1;
+	this->spellVisualIndex = -1;
+	this->isEnemySpell = false;
+	this->casterEntityInstID = -1;
+	this->casterLevel = 1;
+	this->bowDamage = 0;
+	this->bowMaterialIndex = -1;
+	this->bowIsMagic = false;
+	this->bowIsArtifact = false;
+	this->lightBallRadius = 0.0;
+	this->lightBallSeconds = -1.0;
+	this->hasLevelPlacementVoxel = false;
+	this->levelPlacementVoxelXZ = WorldInt2(0, 0);
 }
 
 EntityEnemyBehaviorState::EntityEnemyBehaviorState()
@@ -227,7 +454,12 @@ EntityEnemyBehaviorState::EntityEnemyBehaviorState()
 	this->type = static_cast<EntityEnemyBehaviorStateType>(-1);
 	this->secondsTillNextCreatureSound = 0.0;
 	this->secondsTillNextAttack = 0.0;
+	this->secondsTillNextSpell = 2.0;
+	this->wanderTurnSeconds = 0.0;
 	this->hasAttemptedHit = false;
+	this->peaceful = false;
+	this->dormantFlat = false;
+	this->carriedKeyID = -1;
 }
 
 EntityCitizenBehaviorState::EntityCitizenBehaviorState()
@@ -237,6 +469,7 @@ EntityCitizenBehaviorState::EntityCitizenBehaviorState()
 }
 
 EntityBehaviorState::EntityBehaviorState()
+	: enemy()
 {
 	this->type = static_cast<EntityBehaviorStateType>(-1);
 }
@@ -244,6 +477,7 @@ EntityBehaviorState::EntityBehaviorState()
 void EntityBehaviorState::initEnemy()
 {
 	this->type = EntityBehaviorStateType::Enemy;
+	this->enemy = EntityEnemyBehaviorState();
 	this->enemy.type = EntityEnemyBehaviorStateType::Idle;
 	this->enemy.secondsTillNextCreatureSound = Constants::Infinity;
 }
@@ -251,6 +485,7 @@ void EntityBehaviorState::initEnemy()
 void EntityBehaviorState::initCitizen()
 {
 	this->type = EntityBehaviorStateType::Citizen;
+	this->citizen = EntityCitizenBehaviorState();
 	this->citizen.type = EntityCitizenBehaviorStateType::Idle;
 	this->citizen.directionIndex = 0;
 }
@@ -277,6 +512,16 @@ EntityCombatState::EntityCombatState()
 	this->isDead = false;
 	this->hasBeenLootedBefore = false;
 	this->health = 0.0;
+	this->maxHealth = 0;
+	this->currentSpellPoints = 0;
+	this->regenTickSeconds = 0.0;
+	this->burnDamagePerSecond = 0;
+	this->burnSecondsRemaining = 0.0;
+	this->burnTickSeconds = 0.0;
+	this->silenceSecondsRemaining = 0.0;
+	this->paralysisSecondsRemaining = 0.0;
+	this->strengthDrainAmount = 0;
+	this->strengthDrainSecondsRemaining = 0.0;
 }
 
 bool EntityCombatState::isInDeathState() const
@@ -287,12 +532,28 @@ bool EntityCombatState::isInDeathState() const
 EntitySpellState::EntitySpellState()
 {
 	this->spellIndex = -1;
+	this->visualIndex = 0;
+	this->isEnemySpell = false;
+	this->casterEntityInstID = -1;
+	this->casterLevel = 1;
+	this->bowDamage = 0;
+	this->bowMaterialIndex = -1;
+	this->bowIsMagic = false;
+	this->bowIsArtifact = false;
+	this->lightRadius = 0.0;
+	this->secondsRemaining = -1.0;
+}
+
+bool EntitySpellState::isLightBall() const
+{
+	return this->secondsRemaining >= 0.0;
 }
 
 EntityDialogueState::EntityDialogueState()
 {
 	this->isMale = false;
 	this->hasBeenIntroduced = false;
+	this->knowsGeneralRumors = false;
 }
 
 EntityLockState::EntityLockState()
@@ -335,6 +596,11 @@ EntityDefID EntityChunkManager::addEntityDef(EntityDefinition &&def, const Entit
 	const EntityDefID defID = static_cast<EntityDefID>(libraryDefCount + this->entityDefs.size());
 	this->entityDefs.emplace(defID, std::move(def));
 	return defID;
+}
+
+EntityDefID EntityChunkManager::adoptEntityDef(const EntityDefinition &def)
+{
+	return this->getOrAddEntityDefID(def, EntityDefinitionLibrary::getInstance());
 }
 
 EntityDefID EntityChunkManager::getOrAddEntityDefID(const EntityDefinition &def, const EntityDefinitionLibrary &defLibrary)
@@ -405,6 +671,8 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 	const EntityDefID defID = initInfo.defID;
 	entityInst.init(instID, defID, positionID, bboxID, transformHeapIndex, transformIndex);
+	entityInst.hasLevelPlacementVoxel = initInfo.hasLevelPlacementVoxel;
+	entityInst.levelPlacementVoxelXZ = initInfo.levelPlacementVoxelXZ;
 
 	WorldDouble3 &entityPosition = this->positions.get(positionID);
 	entityPosition = initInfo.feetPosition;
@@ -470,18 +738,33 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 	int combatLevel = 0;
 	int health = 0;
+	int spellPoints = 0;
 	if (entityDef.type == EntityDefinitionType::Enemy)
 	{
 		const EnemyEntityDefinition &enemyDef = entityDef.enemy;
 
 		if (initInfo.humanEnemyLevel > 0)
 		{
-			combatLevel = initInfo.humanEnemyLevel;
+			const int humanLevel = std::max(initInfo.humanEnemyLevel, 1);
+			combatLevel = humanLevel;
 
 			const EnemyEntityHumanDefinition &humanEnemyDef = enemyDef.human;
 			const CharacterClassLibrary &charClassLibrary = CharacterClassLibrary::getInstance();
 			const CharacterClassDefinition &humanEnemyCharClassDef = charClassLibrary.getDefinition(humanEnemyDef.charClassDefID);
-			health = random.next(initInfo.humanEnemyLevel + 1) + (random.next(humanEnemyCharClassDef.healthDie + 1) * initInfo.humanEnemyLevel);
+			// 1194:3869 (creature.rs:348-357): one hit die (>= 1) per level plus 25 base HP.
+			const int hitDie = std::max(humanEnemyCharClassDef.healthDie, 1);
+			int rolledHealth = 25;
+			for (int lvl = 0; lvl < humanLevel; lvl++)
+			{
+				rolledHealth += 1 + random.next(hitDie);
+			}
+			health = rolledHealth;
+			if (humanEnemyCharClassDef.castsMagic)
+			{
+				const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+				const int humanInt100 = ArenaStatUtils::scale256To100(static_cast<int>(exeData.entities.raceAttributes[0][1]));
+				spellPoints = std::max(ArenaPlayerUtils::calculateMaxSpellPoints(humanEnemyDef.charClassDefID, humanInt100), 20);
+			}
 		}
 		else if (initInfo.hasCreatureSound)
 		{
@@ -510,7 +793,10 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 		combatState.isDying = false;
 		combatState.isDead = false;
 		combatState.hasBeenLootedBefore = false;
+		combatState.maxHealth = health;
 		combatState.health = health;
+		combatState.currentSpellPoints = spellPoints;
+		combatState.regenTickSeconds = 0.0;
 	}
 
 	if (initInfo.direction.has_value())
@@ -525,7 +811,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 		this->directions.get(entityInst.directionID) = direction;
 	}
 
-	if (initInfo.spellIndex.has_value())
+	if (initInfo.spellIndex.has_value() || (initInfo.lightBallSeconds >= 0.0) || (initInfo.bowDamage > 0))
 	{
 		entityInst.spellStateID = this->spellStates.alloc();
 		if (entityInst.spellStateID < 0)
@@ -534,7 +820,17 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 		}
 
 		EntitySpellState &spellState = this->spellStates.get(entityInst.spellStateID);
-		spellState.spellIndex = *initInfo.spellIndex;
+		spellState.spellIndex = initInfo.spellIndex.has_value() ? *initInfo.spellIndex : -1;
+		spellState.visualIndex = (initInfo.spellVisualIndex >= 0) ? initInfo.spellVisualIndex : 0;
+		spellState.isEnemySpell = initInfo.isEnemySpell;
+		spellState.casterEntityInstID = initInfo.casterEntityInstID;
+		spellState.casterLevel = std::max(initInfo.casterLevel, 1);
+		spellState.bowDamage = initInfo.bowDamage;
+		spellState.bowMaterialIndex = initInfo.bowMaterialIndex;
+		spellState.bowIsMagic = initInfo.bowIsMagic;
+		spellState.bowIsArtifact = initInfo.bowIsArtifact;
+		spellState.lightRadius = initInfo.lightBallRadius;
+		spellState.secondsRemaining = initInfo.lightBallSeconds;
 	}
 
 	if (entityDef.type == EntityDefinitionType::Vfx)
@@ -556,7 +852,10 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 		}
 		else if (vfxEntityAnimType == VfxEntityAnimationType::SpellProjectile)
 		{
-			projectileSpeed = 2.5;
+			// 29CF:0270 steps a light ball twice per frame by (sin * 0x32) >> 16.
+			const bool isLightBall = (entityInst.spellStateID >= 0) && this->spellStates.get(entityInst.spellStateID).isLightBall();
+			constexpr double originalFramesPerSecond = 18.2;
+			projectileSpeed = isLightBall ? ((0x64 / MIFUtils::ARENA_UNITS) * originalFramesPerSecond) : 2.5;
 			projectileDirection = *initInfo.direction;
 			projectileVelocity = projectileDirection * projectileSpeed;
 		}
@@ -614,6 +913,24 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 		EntityDialogueState &dialogueState = this->dialogueStates.get(entityInst.dialogueStateID);
 		dialogueState.isMale = *initInfo.dialogueGenderIsMale;
 		dialogueState.hasBeenIntroduced = false;
+		if (initInfo.citizenColorSeed.has_value())
+		{
+			// Walking citizens keep a random record (0000:2054). Bit 8 of it is "knows a rumor".
+			dialogueState.knowsGeneralRumors = (*initInfo.citizenColorSeed & 8) != 0;
+		}
+		else
+		{
+			// A map flat's record is its x with the bytes swapped, plus its y (2294:047B).
+			const auto toUnits = [](double voxels) -> uint16_t
+			{
+				return static_cast<uint16_t>(static_cast<int>(voxels * MIFUtils::ARENA_UNITS));
+			};
+			const uint16_t x = toUnits(initInfo.feetPosition.x);
+			const uint16_t y = toUnits(initInfo.feetPosition.z);
+			const uint16_t swapped = static_cast<uint16_t>((x >> 8) | (x << 8));
+			const uint16_t record = static_cast<uint16_t>(swapped + y);
+			dialogueState.knowsGeneralRumors = (record & 8) != 0;
+		}
 	}
 
 	if (initInfo.hasInventory)
@@ -695,7 +1012,18 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 					if (magicItemDefID != -1)
 					{
-						itemInventory.insert(magicItemDefID);
+						const int slot = itemInventory.insert(magicItemDefID, 1, false);
+						if (slot >= 0)
+						{
+							const ItemDefinition &insertedDef = itemLibrary.getDefinition(magicItemDefID);
+							if ((insertedDef.type == ItemType::Trinket) && (insertedDef.trinket.typeID >= 0) &&
+								(insertedDef.trinket.typeID < static_cast<int>(std::size(exeData.equipment.spellcastingItemChargeRanges))))
+							{
+								const auto &range = exeData.equipment.spellcastingItemChargeRanges[insertedDef.trinket.typeID];
+								const int span = std::max(static_cast<int>(range.second) - static_cast<int>(range.first) + 1, 1);
+								itemInventory.getSlot(slot).charges = std::max(static_cast<int>(range.first) + static_cast<int>(arenaRandom.next() % span), 1);
+							}
+						}
 					}
 				}
 
@@ -740,22 +1068,37 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 					if (nonMagicItemDefID != -1)
 					{
-						itemInventory.insert(nonMagicItemDefID);
+						// 2AA1:06F6. Everything on a corpse is unidentified.
+						const int slot = itemInventory.insert(nonMagicItemDefID, 1, false);
+						const int maxCondition = itemInventory.getSlot(slot).maxCondition;
+						const int scaled = ArenaEntityUtils::getCreatureNonMagicWeaponOrArmorCondition(maxCondition, exeData, arenaRandom);
+						ItemInstance &placedItem = itemInventory.getSlot(slot);
+						if (placedItem.maxCondition != 0)
+						{
+							const int value = std::max(scaled, 1);
+							placedItem.condition = static_cast<uint16_t>(std::min(value, static_cast<int>(placedItem.maxCondition)));
+						}
 					}
 				}
 
 				if (ArenaEntityUtils::getCreatureHasMagicWeaponOrArmor(combatLevel, creatureDef.lootChances, arenaRandom))
 				{
-					const std::vector<ItemDefinitionID> magicItemDefIDs = itemLibrary.getDefinitionIDsIf(
-						[](const ItemDefinition &itemDef)
+					int magicCondition = 0;
+					const int magicItemDefID = ArenaEntityUtils::rollCreatureMagicEquipment(exeData, arenaRandom, &magicCondition);
+					if (magicItemDefID >= 0)
 					{
-						// @todo get one that's actually magic
-						return ItemTypeFlags(itemDef.type).any(ItemType::Weapon | ItemType::Armor | ItemType::Shield);
-					});
-
-					const int randomItemIndex = random.next(static_cast<int>(magicItemDefIDs.size()));
-					const ItemDefinitionID itemDefID = magicItemDefIDs[randomItemIndex];
-					itemInventory.insert(itemDefID);
+						const int slot = itemInventory.insert(magicItemDefID, 1, false);
+						ItemInstance &placedItem = itemInventory.getSlot(slot);
+						if (magicCondition > 0)
+						{
+							const uint16_t value = static_cast<uint16_t>(std::min(magicCondition, 65535));
+							placedItem.condition = value;
+							if (value > placedItem.maxCondition)
+							{
+								placedItem.maxCondition = value;
+							}
+						}
+					}
 				}
 			}
 			else if (enemyDef.type == EnemyEntityDefinitionType::Human)
@@ -763,6 +1106,18 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 				const EnemyEntityHumanDefinition &humanEnemyDef = enemyDef.human;
 				const CharacterClassLibrary &charClassLibrary = CharacterClassLibrary::getInstance();
 				const CharacterClassDefinition &humanEnemyCharClassDef = charClassLibrary.getDefinition(humanEnemyDef.charClassDefID);
+
+				auto insertEquippedGear = [&itemInventory](ItemDefinitionID defID)
+				{
+					if (defID != -1)
+					{
+						const int slotIndex = itemInventory.insert(defID, 1, false);
+						if (slotIndex >= 0)
+						{
+							itemInventory.getSlot(slotIndex).isEquipped = true;
+						}
+					}
+				};
 
 				if (isGuard)
 				{
@@ -785,10 +1140,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 							return (armorItemDef.typeID == armorID) && (armorItemDef.materialType == armorMaterialType);
 						});
 
-						if (armorItemDefID != -1)
-						{
-							itemInventory.insert(armorItemDefID);
-						}
+						insertEquippedGear(armorItemDefID);
 					}
 
 					const ArenaWeaponTypeID weaponID = ArenaEntityUtils::getGuardWeapon(exeData, arenaRandom);
@@ -799,10 +1151,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 						return (itemDef.type == ItemType::Weapon) && (itemDef.weapon.typeID == weaponID);
 					});
 
-					if (weaponItemDefID != -1)
-					{
-						itemInventory.insert(weaponItemDefID);
-					}
+					insertEquippedGear(weaponItemDefID);
 
 					const ArenaArmorTypeID shieldID = ArenaEntityUtils::getGuardShield(initInfo.guardType, exeData, arenaRandom);
 
@@ -812,10 +1161,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 						return (itemDef.type == ItemType::Shield) && (itemDef.shield.armorTypeID == shieldID);
 					});
 
-					if (shieldItemDefID != -1)
-					{
-						itemInventory.insert(shieldItemDefID);
-					}
+					insertEquippedGear(shieldItemDefID);
 				}
 				else
 				{
@@ -845,10 +1191,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 							return (armorItemDef.typeID == armorID) && (armorItemDef.materialType == armorMaterialType);
 						});
 
-						if (armorItemDefID != -1)
-						{
-							itemInventory.insert(armorItemDefID);
-						}
+						insertEquippedGear(armorItemDefID);
 					}
 
 					ArenaWeaponTypeID weaponID = -1;
@@ -860,10 +1203,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 						return (itemDef.type == ItemType::Weapon) && (itemDef.weapon.typeID == weaponID);
 					});
 
-					if (weaponItemDefID != -1)
-					{
-						itemInventory.insert(weaponItemDefID);
-					}
+					insertEquippedGear(weaponItemDefID);
 
 					ArenaArmorTypeID shieldID = -1;
 					ArenaEntityUtils::getHumanEnemyShield(humanEnemyCharClassDef.originalClassIndex, exeData, arenaRandom, weaponID, &shieldID);
@@ -874,10 +1214,7 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 						return (itemDef.type == ItemType::Shield) && (itemDef.shield.armorTypeID == shieldID);
 					});
 
-					if (shieldItemDefID != -1)
-					{
-						itemInventory.insert(shieldItemDefID);
-					}
+					insertEquippedGear(shieldItemDefID);
 				}
 			}
 			else
@@ -954,7 +1291,18 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 					if (magicItemDefID != -1)
 					{
-						itemInventory.insert(magicItemDefID);
+						const int slot = itemInventory.insert(magicItemDefID, 1, false);
+						if (slot >= 0)
+						{
+							const ItemDefinition &insertedDef = itemLibrary.getDefinition(magicItemDefID);
+							if ((insertedDef.type == ItemType::Trinket) && (insertedDef.trinket.typeID >= 0) &&
+								(insertedDef.trinket.typeID < static_cast<int>(std::size(exeData.equipment.spellcastingItemChargeRanges))))
+							{
+								const auto &range = exeData.equipment.spellcastingItemChargeRanges[insertedDef.trinket.typeID];
+								const int span = std::max(static_cast<int>(range.second) - static_cast<int>(range.first) + 1, 1);
+								itemInventory.getSlot(slot).charges = std::max(static_cast<int>(range.first) + static_cast<int>(arenaRandom.next() % span), 1);
+							}
+						}
 					}
 				}
 				else if (i == 2)
@@ -964,7 +1312,6 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 					bool isArmor;
 					ArenaArmorMaterialType armorMaterialType;
 					ArenaEntityUtils::getLootNonMagicWeaponOrArmor(exeData, arenaRandom, &weaponOrArmorID, &isArmor, &armorMaterialType);
-					// @todo: Get condition percentage from helper function
 
 					ItemDefinitionID nonMagicItemDefID = -1;
 					if (isArmor)
@@ -999,22 +1346,39 @@ void EntityChunkManager::initializeEntity(EntityInstance &entityInst, EntityInst
 
 					if (nonMagicItemDefID != -1)
 					{
-						itemInventory.insert(nonMagicItemDefID);
+						const int slot = itemInventory.insert(nonMagicItemDefID);
+						const int maxCondition = itemInventory.getSlot(slot).maxCondition;
+						const int scaled = ArenaEntityUtils::getLootNonMagicWeaponOrArmorCondition(lootValuesIndex, exeData, arenaRandom, maxCondition);
+						ItemInstance &placedItem = itemInventory.getSlot(slot);
+						if (placedItem.maxCondition != 0)
+						{
+							const int value = std::max(scaled, 1);
+							placedItem.condition = static_cast<uint16_t>(std::min(value, static_cast<int>(placedItem.maxCondition)));
+						}
 					}
 				}
 				else if (i == 3)
 				{
-					// The fourth possible item is a magic weapon or armor
-					// @todo: Get item and condition percentage from helper functions
-					const std::vector<ItemDefinitionID> magicItemDefIDs = itemLibrary.getDefinitionIDsIf(
-						[](const ItemDefinition &itemDef)
+					// The fourth possible item is a magic weapon or armor (piles.rs:439-456).
+					int magicCondition = 0;
+					const ItemDefinitionID magicItemDefID = ArenaEntityUtils::rollCreatureMagicEquipment(exeData, arenaRandom, &magicCondition);
+					if (magicItemDefID >= 0)
 					{
-						return ItemTypeFlags(itemDef.type).any(ItemType::Weapon | ItemType::Armor | ItemType::Shield);
-					});
-
-					const int randomItemIndex = random.next(static_cast<int>(magicItemDefIDs.size()));
-					const ItemDefinitionID magicItemDefID = magicItemDefIDs[randomItemIndex];
-					itemInventory.insert(magicItemDefID);
+						const int slot = itemInventory.insert(magicItemDefID, 1, false);
+						if (slot >= 0)
+						{
+							ItemInstance &placedItem = itemInventory.getSlot(slot);
+							if (magicCondition > 0)
+							{
+								const uint16_t value = static_cast<uint16_t>(std::min(magicCondition, 65535));
+								placedItem.condition = value;
+								if (value > placedItem.maxCondition)
+								{
+									placedItem.maxCondition = value;
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1190,6 +1554,8 @@ void EntityChunkManager::populateChunkEntities(EntityChunk &entityChunk, const V
 			initInfo.cityType = entityGenInfo.cityType;
 			initInfo.interiorType = entityGenInfo.interiorType;
 			initInfo.interiorLevelIndex = entityGenInfo.interiorLevelIndex;
+			initInfo.hasLevelPlacementVoxel = true;
+			initInfo.levelPlacementVoxelXZ = WorldInt2(worldVoxel.x, worldVoxel.z);
 
 			const EntityInstanceID entityInstID = this->entities.alloc();
 			if (entityInstID < 0)
@@ -1533,9 +1899,93 @@ void EntityChunkManager::updateEnemyBehaviors(double dt, const WorldDouble3 &pla
 	for (const EntityInstanceID entityInstID : this->enemyEntityInstIDs)
 	{
 		const EntityInstance &entityInst = this->entities.get(entityInstID);
-		const EntityCombatState &combatState = this->combatStates.get(entityInst.combatStateID);
+		EntityCombatState &combatState = this->combatStates.get(entityInst.combatStateID);
 		if (combatState.isInDeathState())
 		{
+			continue;
+		}
+
+		if (combatState.burnSecondsRemaining > 0.0)
+		{
+			combatState.burnSecondsRemaining = std::max(combatState.burnSecondsRemaining - dt, 0.0);
+			combatState.burnTickSeconds += dt;
+			if (combatState.burnTickSeconds >= 1.0)
+			{
+				combatState.burnTickSeconds -= 1.0;
+				combatState.health = std::max(combatState.health - static_cast<double>(combatState.burnDamagePerSecond), 0.0);
+				GameWorldUI::tryQuestSurrender(game, entityInstID);
+				if (combatState.health == 0.0)
+				{
+					CombatLogic::onEntityKilled(game, entityInstID);
+					continue;
+				}
+			}
+
+			if (combatState.burnSecondsRemaining == 0.0)
+			{
+				combatState.burnDamagePerSecond = 0;
+				combatState.burnTickSeconds = 0.0;
+			}
+		}
+
+		if (combatState.silenceSecondsRemaining > 0.0)
+		{
+			combatState.silenceSecondsRemaining = std::max(combatState.silenceSecondsRemaining - dt, 0.0);
+		}
+
+		if (combatState.strengthDrainSecondsRemaining > 0.0)
+		{
+			combatState.strengthDrainSecondsRemaining = std::max(combatState.strengthDrainSecondsRemaining - dt, 0.0);
+			if (combatState.strengthDrainSecondsRemaining == 0.0)
+			{
+				combatState.strengthDrainAmount = 0;
+			}
+		}
+
+		// 1194:8EA9 (creature.rs:520-525): Troll (0x0E: +1 HP/tick), Vampire (0x16: +1 HP/tick), Lich (0x17: +2 HP/tick).
+		const EntityDefinition &regenDef = this->getEntityDef(entityInst.defID);
+		if ((regenDef.type == EntityDefinitionType::Enemy) &&
+			(regenDef.enemy.type == EnemyEntityDefinitionType::Creature) &&
+			(combatState.health < static_cast<double>(combatState.maxHealth)))
+		{
+			const int regenCreatureID = static_cast<int>(regenDef.enemy.creatureDefID) + 1;
+			double regenPeriod = 0.0;
+			int regenAmount = 0;
+			if (regenCreatureID == 0x0E) // Troll: 1 HP per tick
+			{
+				regenPeriod = 2.5;
+				regenAmount = 1;
+			}
+			else if (regenCreatureID == 0x16) // Vampire: 1 HP per tick
+			{
+				regenPeriod = 2.5;
+				regenAmount = 1;
+			}
+			else if (regenCreatureID == 0x17) // Lich: 2 HP per tick
+			{
+				regenPeriod = 2.5;
+				regenAmount = 2;
+			}
+
+			if (regenAmount > 0)
+			{
+				combatState.regenTickSeconds += dt;
+				if (combatState.regenTickSeconds >= regenPeriod)
+				{
+					combatState.regenTickSeconds -= regenPeriod;
+					combatState.health = std::min(combatState.health + static_cast<double>(regenAmount), static_cast<double>(combatState.maxHealth));
+				}
+			}
+		}
+
+		if (combatState.paralysisSecondsRemaining > 0.0)
+		{
+			combatState.paralysisSecondsRemaining = std::max(combatState.paralysisSecondsRemaining - dt, 0.0);
+			const JPH::BodyID &physicsBodyID = entityInst.physicsBodyID;
+			if (!physicsBodyID.IsInvalid())
+			{
+				bodyInterface.SetLinearVelocity(physicsBodyID, JPH::RVec3::sZero());
+			}
 			continue;
 		}
 
@@ -1587,11 +2037,90 @@ void EntityChunkManager::updateEnemyBehaviors(double dt, const WorldDouble3 &pla
 		EntityEnemyBehaviorState &enemyBehaviorState = behaviorState.enemy;
 		const EntityEnemyBehaviorStateType prevEnemyBehaviorStateType = enemyBehaviorState.type;
 
+		if (enemyBehaviorState.dormantFlat)
+		{
+			enemyBehaviorState.type = EntityEnemyBehaviorStateType::Idle;
+			enemyBehaviorState.secondsTillNextAttack = 0.0;
+			enemyBehaviorState.hasAttemptedHit = false;
+			animInst.setStateIndex(*idleStateIndex);
+			const JPH::BodyID &physicsBodyID = entityInst.physicsBodyID;
+			if (!physicsBodyID.IsInvalid())
+			{
+				bodyInterface.SetLinearVelocity(physicsBodyID, JPH::RVec3::sZero());
+			}
+			continue;
+		}
+
 		// Treat XZ and Y distances separately so the enemy doesn't move closer if the player jumps.
-		const bool isCloseEnoughToStartDetectPlayer = (distToPlayerXZSqr <= EnemyToPlayerDetectionMinDistanceSqr) && (distToPlayerYSqr <= (EnemyToPlayerDetectionMinDistanceSqr * 2.0));
+		const bool isWithinCloseDetect = (distToPlayerXZSqr <= EnemyToPlayerDetectionCloseDistanceSqr) && (distToPlayerYSqr <= (EnemyToPlayerDetectionCloseDistanceSqr * 2.0));
+		const bool isWithinSightDetect = (distToPlayerXZSqr <= EnemyToPlayerDetectionSightDistanceSqr) && (distToPlayerYSqr <= (EnemyToPlayerDetectionSightDistanceSqr * 2.0));
+		const bool isCloseEnoughToStartDetectPlayer = isWithinCloseDetect || (isWithinSightDetect && HasLineOfSightToPlayer(entityPositionXZ, playerPosition.getXZ(), voxelChunkManager));
 		const bool isFarEnoughToStopDetectPlayer = (distToPlayerXZSqr > EnemyToPlayerDetectionMaxDistanceSqr) || (distToPlayerYSqr > (EnemyToPlayerDetectionMaxDistanceSqr * 2.0));
 		const bool isCloseEnoughToStartAttackPlayer = (distToPlayerXZSqr <= EnemyToPlayerMeleeAttackMinDistanceSqr) && (distToPlayerYSqr <= (EnemyToPlayerMeleeAttackMinDistanceSqr * 2.0));
 		const bool isFarEnoughToStopAttackPlayer = (distToPlayerXZSqr > EnemyToPlayerMeleeAttackMaxDistanceSqr) || (distToPlayerYSqr > (EnemyToPlayerMeleeAttackMaxDistanceSqr * 2.0));
+
+		const bool invisible = player.effectsState.isInvisible() && (player.effectsState.invisibilityBreakSeconds <= 0.0);
+		const bool ignoresInvisibility = invisible && CreatureIgnoresInvisibility(entityDef);
+		const bool wander = enemyBehaviorState.peaceful || player.effectsState.hasSanctuary() || (invisible && !ignoresInvisibility);
+		if (wander)
+		{
+			// 0000:1D3C: Sanctuary, and invisibility for anyone it fools, walks a random heading instead of closing in.
+			enemyBehaviorState.type = EntityEnemyBehaviorStateType::Idle;
+			enemyBehaviorState.secondsTillNextAttack = 0.0;
+			enemyBehaviorState.hasAttemptedHit = false;
+			animInst.setStateIndex(*walkStateIndex);
+
+			enemyBehaviorState.wanderTurnSeconds -= dt;
+			if ((enemyBehaviorState.wanderTurnSeconds <= 0.0) || (entityDir.getXZ().lengthSquared() < Constants::Epsilon))
+			{
+				enemyBehaviorState.wanderTurnSeconds = 0.75 + (static_cast<double>(random.next() % 100) / 100.0);
+				const double turn = (static_cast<int>(random.next() % 180) - 90) * (Constants::Pi / 180.0);
+				const double cosine = std::cos(turn);
+				const double sine = std::sin(turn);
+				Double2 facing = entityDir.getXZ();
+				if (facing.lengthSquared() < Constants::Epsilon)
+				{
+					facing = CardinalDirection::North2D;
+				}
+
+				facing = facing.normalized();
+				const Double2 turned((facing.x * cosine) - (facing.y * sine), (facing.x * sine) + (facing.y * cosine));
+				entityDir = Double3(turned.x, 0.0, turned.y);
+			}
+
+			const JPH::BodyID &physicsBodyID = entityInst.physicsBodyID;
+			constexpr double entityMoveSpeed = 1.50;
+			const Double2 entityVelocity = entityDir.getXZ().normalized() * entityMoveSpeed;
+			const WorldDouble2 attemptedNextPosition = entityPositionXZ + (entityVelocity * dt);
+			const CoordDouble2 attemptedNextCoord = VoxelUtils::worldPointToCoord(attemptedNextPosition);
+			const VoxelChunk *attemptedNextVoxelChunk = voxelChunkManager.findChunkAtPosition(attemptedNextCoord.chunk);
+			bool isAttemptedNextPositionValid = false;
+			if (attemptedNextVoxelChunk != nullptr)
+			{
+				const VoxelInt2 attemptedNextVoxelXZ = VoxelUtils::pointToVoxel(attemptedNextCoord.point);
+				const VoxelInt3 attemptedNextFloorVoxel(attemptedNextVoxelXZ.x, 0, attemptedNextVoxelXZ.y);
+				const VoxelTraitsDefID attemptedNextFloorVoxelTraitsDefID = attemptedNextVoxelChunk->traitsDefIDs.get(attemptedNextFloorVoxel.x, attemptedNextFloorVoxel.y, attemptedNextFloorVoxel.z);
+				DebugAssertIndex(attemptedNextVoxelChunk->traitsDefs, attemptedNextFloorVoxelTraitsDefID);
+				const VoxelTraitsDefinition &attemptedNextFloorVoxelTraitsDef = attemptedNextVoxelChunk->traitsDefs[attemptedNextFloorVoxelTraitsDefID];
+				isAttemptedNextPositionValid = attemptedNextFloorVoxelTraitsDef.type == ArenaVoxelType::Floor;
+			}
+
+			if (!isAttemptedNextPositionValid)
+			{
+				enemyBehaviorState.wanderTurnSeconds = 0.0;
+				if (!physicsBodyID.IsInvalid())
+				{
+					bodyInterface.SetLinearVelocity(physicsBodyID, JPH::RVec3::sZero());
+				}
+			}
+			else if (!physicsBodyID.IsInvalid())
+			{
+				const JPH::RVec3 physicsVelocity(static_cast<float>(entityVelocity.x), 0.0f, static_cast<float>(entityVelocity.y));
+				bodyInterface.SetLinearVelocity(physicsBodyID, physicsVelocity);
+			}
+
+			continue;
+		}
 
 		if (prevEnemyBehaviorStateType == EntityEnemyBehaviorStateType::Idle)
 		{
@@ -1620,8 +2149,114 @@ void EntityChunkManager::updateEnemyBehaviors(double dt, const WorldDouble3 &pla
 
 			if (!isCloseEnoughToStartAttackPlayer)
 			{
-				constexpr double entityMoveSpeed = 1.50;
+				const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+
+				// 0000:1FA2 / 29CF:0145 (actors.rs): spellcasting humans & magical creatures cast ranged spells when not silenced and with clear LOS.
+				if ((combatState.silenceSecondsRemaining <= 0.0) && HasLineOfSightToPlayer(entityPositionXZ, playerPosition.getXZ(), voxelChunkManager))
+				{
+					int preferredElement = -1;
+					bool isHumanCaster = false;
+					bool isCreatureCaster = false;
+					int creatureIndex = -1;
+					const int casterLevel = std::max(combatState.level, 1);
+
+					if (entityDef.enemy.type == EnemyEntityDefinitionType::Human)
+					{
+						const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(entityDef.enemy.human.charClassDefID);
+						const int minSpThreshold = 200 / casterLevel;
+						isHumanCaster = charClassDef.castsMagic && (combatState.currentSpellPoints >= minSpThreshold);
+					}
+					else if (entityDef.enemy.type == EnemyEntityDefinitionType::Creature)
+					{
+						creatureIndex = static_cast<int>(entityDef.enemy.creatureDefID);
+						const int creatureID = creatureIndex + 1;
+						// 0000:1D3C (actors.rs:820): Medusa (0x15) stops casting while player is paralyzed.
+						const bool medusaPaused = (creatureID == 0x15) && player.effectsState.isParalyzed();
+						const bool hasMagic = (creatureIndex < static_cast<int>(std::size(exeData.entities.creatureMagicEffects))) &&
+							(exeData.entities.creatureMagicEffects[creatureIndex] != 0);
+						const bool hasSpecialSpell = HasAuthenticCreatureSpell(creatureIndex, exeData);
+						if (!medusaPaused && (hasSpecialSpell || hasMagic || (creatureID == 0x05) || (creatureID == 0x06) ||
+							(creatureID == 0x0D) || (creatureID == 0x10) || (creatureID == 0x11) ||
+							(creatureID == 0x13) || (creatureID == 0x14) || (creatureID == 0x15) || (creatureID == 0x17) || (creatureID == 0x18)))
+						{
+							isCreatureCaster = true;
+							if ((creatureID == 0x06) || (creatureID == 0x13)) preferredElement = 0; // Fire
+							else if (creatureID == 0x11) preferredElement = 1; // Cold
+							else if (creatureID == 0x17) preferredElement = 3; // Shock
+						}
+					}
+
+					if (isHumanCaster || isCreatureCaster)
+					{
+						enemyBehaviorState.secondsTillNextSpell -= dt;
+						if (enemyBehaviorState.secondsTillNextSpell <= 0.0)
+						{
+							enemyBehaviorState.secondsTillNextSpell = 3.0 + (static_cast<double>(random.next(250)) / 100.0);
+							const ArenaTypes::Spellsg &stdSpells = BinaryAssetLibrary::getInstance().getStandardSpells();
+							int chosenSpell = -1;
+							int spentSp = 0;
+
+							if (isHumanCaster)
+							{
+								// 0000:1FA2 (actors.rs:863-884): pick from DGROUP 6259 (16 spells) affordable by current SP.
+								for (int attempt = 0; attempt < 16; attempt++)
+								{
+									const int candidate = static_cast<int>(exeData.entities.humanEnemySpells[game.arenaRandom.next() % 16]);
+									if ((candidate >= 0) && (candidate < Player::StandardSpellCount))
+									{
+										const int spellCost = std::max(static_cast<int>(stdSpells[candidate].cost) / casterLevel, 1);
+										if (combatState.currentSpellPoints >= spellCost)
+										{
+											chosenSpell = candidate;
+											spentSp = spellCost;
+											break;
+										}
+									}
+								}
+							}
+							else
+							{
+								chosenSpell = PickAuthenticCreatureSpell(creatureIndex, exeData, game.arenaRandom);
+								if (chosenSpell < 0)
+								{
+									chosenSpell = SpellCast::pickEnemyAttackSpell(preferredElement, game.arenaRandom);
+								}
+							}
+
+							if (chosenSpell >= 0)
+							{
+								if (isHumanCaster && (spentSp > 0))
+								{
+									combatState.currentSpellPoints = std::max(combatState.currentSpellPoints - spentSp, 0);
+								}
+
+								const int visualIdx = SpellCast::visualIndex(stdSpells[chosenSpell].element, game.arenaRandom);
+								const BoundingBox3D &enemyBBox = this->boundingBoxes.get(entityInst.bboxID);
+								const WorldDouble3 launchPos(entityPosition.x, entityPosition.y + enemyBBox.halfHeight, entityPosition.z);
+								Double3 launchDir = playerPosition - launchPos;
+								if (launchDir.lengthSquared() >= Constants::Epsilon)
+								{
+									launchDir = launchDir.normalized();
+									EntityInitInfo projInfo = CombatLogic::getSpellProjectileEntityInitInfo(chosenSpell, visualIdx, launchPos, launchDir);
+									if (projInfo.defID >= 0)
+									{
+										projInfo.isEnemySpell = true;
+										projInfo.casterEntityInstID = entityInstID;
+										projInfo.casterLevel = casterLevel;
+										game.gameState.queueEntityInstantiate(projInfo);
+									}
+								}
+							}
+						}
+					}
+				}
+
+				const double entityMoveSpeed = GetEnemyMoveSpeed(entityDef, game.gameState, exeData);
 				const Double2 entityVelocity = entityDir.getXZ() * entityMoveSpeed;
+
+				// 2433 / movement.rs:178: open closed unlocked doors directly ahead of pursuing enemies.
+				const WorldDouble2 doorProbePosition = entityPositionXZ + (entityDir.getXZ() * 0.75);
+				TryOpenUnlockedDoorForEnemy(doorProbePosition, game.sceneManager.voxelChunkManager, game.audioManager, game.gameState.getActiveCeilingScale());
 
 				const WorldDouble2 attemptedNextPosition = entityPositionXZ + (entityVelocity * dt);
 				const CoordDouble2 attemptedNextCoord = VoxelUtils::worldPointToCoord(attemptedNextPosition);
@@ -1652,7 +2287,7 @@ void EntityChunkManager::updateEnemyBehaviors(double dt, const WorldDouble3 &pla
 			}
 
 			enemyBehaviorState.type = EntityEnemyBehaviorStateType::AttackPlayer;
-			enemyBehaviorState.secondsTillNextAttack = GetEnemyNextWeaponSwingSeconds(random);
+			enemyBehaviorState.secondsTillNextAttack = random.nextReal() * 0.15;
 			animInst.setStateIndex(*idleStateIndex);
 			bodyInterface.SetLinearVelocity(physicsBodyID, JPH::RVec3::sZero());
 		}
@@ -1820,6 +2455,8 @@ void EntityChunkManager::getEntityObservedResult(EntityInstanceID id, const Worl
 
 void EntityChunkManager::updateCreatureSounds(double dt, const WorldDouble3 &playerPosition, Random &random, AudioManager &audioManager)
 {
+	this->creatureSoundGlobalCooldown = std::max(this->creatureSoundGlobalCooldown - dt, 0.0);
+
 	for (const EntityInstanceID entityInstID : this->enemyEntityInstIDs)
 	{
 		const EntityInstance &entityInst = this->entities.get(entityInstID);
@@ -1839,6 +2476,14 @@ void EntityChunkManager::updateCreatureSounds(double dt, const WorldDouble3 &pla
 		secondsTillCreatureSound -= dt;
 		if (secondsTillCreatureSound <= 0.0)
 		{
+			// Always reset the timer even when out of earshot so creatures don't all yell at once when approached.
+			secondsTillCreatureSound = EntityUtils::nextCreatureSoundWaitSeconds(random);
+
+			if (this->creatureSoundGlobalCooldown > 0.0)
+			{
+				continue;
+			}
+
 			const WorldDouble3 entityPosition = this->positions.get(entityInst.positionID);
 			const BoundingBox3D &entityBBox = this->boundingBoxes.get(entityInst.bboxID);
 			const WorldDouble3 entitySoundPosition(entityPosition.x, entityPosition.y + entityBBox.halfHeight, entityPosition.z);
@@ -1846,15 +2491,14 @@ void EntityChunkManager::updateCreatureSounds(double dt, const WorldDouble3 &pla
 			{
 				// @todo: store some kind of sound def ID w/ the secondsTillCreatureSound instead of generating the sound filename here.
 				const std::string creatureSoundFilename = this->getCreatureSoundFilename(entityInst.defID);
-				if (creatureSoundFilename.empty())
+				if (creatureSoundFilename.empty() || audioManager.anyPlayingSounds(creatureSoundFilename))
 				{
 					continue;
 				}
 
 				// Center the sound inside the creature.
 				audioManager.playSoundOneShot(creatureSoundFilename, entitySoundPosition);
-
-				secondsTillCreatureSound = EntityUtils::nextCreatureSoundWaitSeconds(random);
+				this->creatureSoundGlobalCooldown = 3.0;
 			}
 		}
 	}
@@ -1897,7 +2541,36 @@ void EntityChunkManager::updateFadedElevatedPlatforms(EntityChunk &entityChunk, 
 	}
 }
 
-void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, AudioManager &audioManager)
+Span<const EntityInstanceID> EntityChunkManager::getPendingDestroyEntityIDs() const
+{
+	return this->destroyedEntityIDs;
+}
+
+bool EntityChunkManager::isEntityInDeathState(EntityInstanceID entityInstID) const
+{
+	const EntityInstance &entityInst = this->entities.get(entityInstID);
+	if (entityInst.combatStateID < 0)
+	{
+		return false;
+	}
+
+	return this->combatStates.get(entityInst.combatStateID).isInDeathState();
+}
+
+WorldInt3 EntityChunkManager::getEntityRemovalVoxel(const EntityInstance &entityInst, double ceilingScale) const
+{
+	const EntityDefinition &entityDef = this->getEntityDef(entityInst.defID);
+	if (entityInst.hasLevelPlacementVoxel &&
+		((entityDef.type == EntityDefinitionType::Enemy) || (entityDef.type == EntityDefinitionType::Container)))
+	{
+		return WorldInt3(entityInst.levelPlacementVoxelXZ.x, 1, entityInst.levelPlacementVoxelXZ.y);
+	}
+
+	const WorldDouble3 entityPosition = this->positions.get(entityInst.positionID);
+	return VoxelUtils::pointToVoxel(entityPosition, ceilingScale);
+}
+
+void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, AudioManager &audioManager, Game &game)
 {
 	JPH::BodyInterface &bodyInterface = physicsSystem.GetBodyInterface();
 
@@ -1924,6 +2597,8 @@ void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, Au
 		if (!deathAnimStateIndex.has_value())
 		{
 			// No death animation.
+			const double ceilingScale = game.gameState.getActiveCeilingScale();
+			game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
 			this->queueEntityDestroy(entityInstID, true);
 			continue;
 		}
@@ -1952,6 +2627,8 @@ void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, Au
 				// Entity is now a corpse.
 				combatState.isDying = false;
 				combatState.isDead = true;
+				const double ceilingScale = game.gameState.getActiveCeilingScale();
+				game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
 
 				if (entityLeavesCorpse)
 				{
@@ -1972,7 +2649,7 @@ void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, Au
 	}
 }
 
-void EntityChunkManager::updateVfx(WorldDouble3 playerPosition, double ceilingScale, const VoxelChunkManager &voxelChunkManager)
+void EntityChunkManager::updateVfx(double dt, WorldDouble3 playerPosition, double ceilingScale, const VoxelChunkManager &voxelChunkManager)
 {
 	std::vector<EntityInstanceID> vfxEntitiesToDestroy;
 	for (const EntityInstanceID entityInstID : this->vfxEntityInstIDs)
@@ -1999,6 +2676,19 @@ void EntityChunkManager::updateVfx(WorldDouble3 playerPosition, double ceilingSc
 		}
 		else if (vfxEntityDef.type == VfxEntityAnimationType::SpellProjectile)
 		{
+			if (entityInst.spellStateID >= 0)
+			{
+				EntitySpellState &spellState = this->spellStates.get(entityInst.spellStateID);
+				if (spellState.isLightBall())
+				{
+					spellState.secondsRemaining -= dt;
+					if (spellState.secondsRemaining <= 0.0)
+					{
+						isProjectileOutsidePlayArea = true;
+					}
+				}
+			}
+
 			constexpr double maxSpellProjectileDistance = 100.0;
 			constexpr double maxSpellProjectileDistanceSqr = maxSpellProjectileDistance * maxSpellProjectileDistance;
 
@@ -2123,6 +2813,20 @@ bool EntityChunkManager::anyEnemiesNearby(WorldDouble3 position) const
 		const EntityInstance &entityInst = this->entities.get(entityInstID);
 		const EntityCombatState &entityCombatState = this->combatStates.get(entityInst.combatStateID);
 		if (entityCombatState.isInDeathState())
+		{
+			continue;
+		}
+
+		if (entityInst.behaviorStateID >= 0)
+		{
+			const EntityBehaviorState &behaviorState = this->behaviorStates.get(entityInst.behaviorStateID);
+			if ((behaviorState.type == EntityBehaviorStateType::Enemy) && (behaviorState.enemy.dormantFlat || behaviorState.enemy.peaceful))
+			{
+				continue;
+			}
+		}
+
+		if ((entityInst.behaviorStateID >= 0) && this->behaviorStates.get(entityInst.behaviorStateID).enemy.peaceful)
 		{
 			continue;
 		}
@@ -2265,15 +2969,22 @@ void EntityChunkManager::updatePrePhysicsStep(double dt, Span<const ChunkInt2> a
 
 	if (player.vehicleState.isInVehicle())
 	{
-		const EntityInstance &vehicleEntityInst = this->entities.get(player.vehicleState.occupiedEntityInstID);
-		WorldDouble3 &vehiclePosition = this->positions.get(vehicleEntityInst.positionID);
-		vehiclePosition.x = playerPosition.x;
-		vehiclePosition.z = playerPosition.z;
+		const EntityInstance *vehicleEntityInst = this->entities.tryGet(player.vehicleState.occupiedEntityInstID);
+		if (vehicleEntityInst != nullptr)
+		{
+			WorldDouble3 &vehiclePosition = this->positions.get(vehicleEntityInst->positionID);
+			vehiclePosition.x = playerPosition.x;
+			vehiclePosition.z = playerPosition.z;
+		}
+		else
+		{
+			game.player.vehicleState.clear();
+		}
 	}
 
 	this->updateCreatureSounds(dt, playerPosition, random, audioManager);
-	this->updateDeathStates(physicsSystem, audioManager);
-	this->updateVfx(playerPosition, ceilingScale, voxelChunkManager);
+	this->updateDeathStates(physicsSystem, audioManager, game);
+	this->updateVfx(dt, playerPosition, ceilingScale, voxelChunkManager);
 }
 
 void EntityChunkManager::updatePostPhysicsStep(const VoxelChunkManager &voxelChunkManager, JPH::PhysicsSystem &physicsSystem)
@@ -2557,12 +3268,9 @@ void EntityChunkManager::endFrame(JPH::PhysicsSystem &physicsSystem, Renderer &r
 
 void EntityChunkManager::clear(JPH::PhysicsSystem &physicsSystem, Renderer &renderer)
 {
-	for (ChunkPtr &chunkPtr : this->activeChunks)
+	for (const EntityInstanceID entityInstID : this->entities.keys)
 	{
-		for (const EntityInstanceID entityInstID : chunkPtr->entityIDs)
-		{
-			this->queueEntityDestroy(entityInstID, false);
-		}
+		this->queueEntityDestroy(entityInstID, false);
 	}
 
 	this->endFrame(physicsSystem, renderer);
@@ -2573,6 +3281,7 @@ void EntityChunkManager::clear(JPH::PhysicsSystem &physicsSystem, Renderer &rend
 	}
 
 	this->transformHeaps.clear();
+	this->entityDefs.clear();
 
 	this->recycleAllChunks();
 }

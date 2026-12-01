@@ -11,6 +11,7 @@ struct PauseMenuUiState
 {
 	Game *game;
 	UiContextInstanceID contextInstID;
+	UiContextInstanceID popUpContextInstID;
 
 	UiTextureID statusBarsTextureID; // Health + stamina + spell points.
 	UiTextureID optionsButtonTextureID;

@@ -369,6 +369,5 @@ bool EntityUtils::tryGetDisplayName(const EntityDefinition &entityDef, const Cha
 
 double EntityUtils::nextCreatureSoundWaitSeconds(Random &random)
 {
-	// Arbitrary amount of time.
-	return 2.75 + (random.nextReal() * 4.50);
+	return 8.0 + (random.nextReal() * 8.0);
 }

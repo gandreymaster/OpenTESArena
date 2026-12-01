@@ -742,7 +742,7 @@ UiElementInstanceID UiManager::createListBox(const UiElementInitInfo &initInfo, 
 	}
 
 	UiTransform &transform = this->transforms.get(transformInstID);
-	transform.init(initInfo.position, initInfo.size, initInfo.sizeType, initInfo.pivotType);
+	transform.init(initInfo.position, contentSize, initInfo.sizeType, initInfo.pivotType);
 
 	UiElement &element = this->elements.get(elementInstID);
 	element.initListBox(initInfo.name.c_str(), contextName, initInfo.clipRect, initInfo.drawOrder, initInfo.renderSpace, transformInstID, listBoxInstID);
@@ -957,7 +957,8 @@ void UiManager::selectListBoxItem(UiElementInstanceID elementInstID, int index, 
 	UiElement &element = this->elements.get(elementInstID);
 
 	DebugAssert(element.type == UiElementType::ListBox);
-	UiListBox &listBox = this->listBoxes.get(element.listBoxInstID);
+	const UiListBoxInstanceID listBoxInstID = element.listBoxInstID;
+	UiListBox &listBox = this->listBoxes.get(listBoxInstID);
 	listBox.dirty = true; // Always set dirty in case callback modifies this list box.
 
 	if (listBox.isHighlightEnabled)
@@ -970,15 +971,35 @@ void UiManager::selectListBoxItem(UiElementInstanceID elementInstID, int index, 
 	}
 
 	DebugAssertIndex(listBox.items, index);
-	const UiListBoxItemCallback &callback = listBox.items[index].callback;
+	const bool isHighlightEnabled = listBox.isHighlightEnabled;
+	const UiListBoxItemCallback callback = listBox.items[index].callback;
 	callback(mouseButtonType);
 
-	if (listBox.isHighlightEnabled)
+	// The callback may rebuild this list. With highlighting off there is nothing
+	// left to update, and the list box may already have been freed.
+	if (!isHighlightEnabled)
 	{
-		const int newItemsCount = static_cast<int>(listBox.items.size());
-		if (listBox.highlightedItemIndex == newItemsCount)
+		return;
+	}
+
+	const UiElement *elementAfter = this->elements.tryGet(elementInstID);
+	if ((elementAfter == nullptr) || (elementAfter->type != UiElementType::ListBox) || (elementAfter->listBoxInstID != listBoxInstID))
+	{
+		return;
+	}
+
+	UiListBox *listBoxAfter = this->listBoxes.tryGet(listBoxInstID);
+	if (listBoxAfter == nullptr)
+	{
+		return;
+	}
+
+	if (listBoxAfter->isHighlightEnabled)
+	{
+		const int newItemsCount = static_cast<int>(listBoxAfter->items.size());
+		if (listBoxAfter->highlightedItemIndex >= newItemsCount)
 		{
-			listBox.highlightedItemIndex = std::max(listBox.highlightedItemIndex - 1, 0);
+			listBoxAfter->highlightedItemIndex = std::max(newItemsCount - 1, 0);
 		}
 	}
 }
@@ -1403,6 +1424,11 @@ bool UiManager::isContextTopMostActive(const char *contextName) const
 	}
 
 	const UiContextInstanceID contextInstID = this->getContextByName(contextName);
+	if (contextInstID < 0)
+	{
+		return false;
+	}
+
 	const UiContext &context = this->contexts.get(contextInstID);
 	if (!context.enabled)
 	{

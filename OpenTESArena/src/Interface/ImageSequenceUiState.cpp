@@ -120,6 +120,7 @@ void ImageSequenceUI::destroy()
 		state.contextInstID = -1;
 	}
 
+	state.freeTextures(renderer);
 	state.imageDurations.clear();
 	state.currentSeconds = 0.0;
 	state.imageIndex = -1;
@@ -148,7 +149,9 @@ void ImageSequenceUI::update(double dt)
 
 			if (state.imageIndex == imageCount)
 			{
-				state.callback();
+				ImageSequenceFinishedCallback callback = std::move(state.callback);
+				state.callback = []() { };
+				callback();
 			}
 		}
 	}
@@ -173,9 +176,12 @@ void ImageSequenceUI::onSkipButtonSelected(MouseButtonType mouseButtonType)
 
 	state.currentSeconds = 0.0;
 	state.imageIndex++;
-	if (state.imageIndex == imageCount)
+	if (state.imageIndex >= imageCount)
 	{
-		state.callback();
+		state.imageIndex = std::max(imageCount - 1, 0);
+		ImageSequenceFinishedCallback callback = std::move(state.callback);
+		state.callback = []() { };
+		callback();
 		return;
 	}
 
@@ -191,6 +197,8 @@ void ImageSequenceUI::onSkipInputAction(const InputActionCallbackValues &values)
 	if (values.performed)
 	{
 		ImageSequenceUiState &state = ImageSequenceUI::state;
-		state.callback();
+		ImageSequenceFinishedCallback callback = std::move(state.callback);
+		state.callback = []() { };
+		callback();
 	}
 }

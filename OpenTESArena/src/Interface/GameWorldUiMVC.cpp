@@ -81,59 +81,128 @@ namespace
 		return clockTimeString + ' ' + timeOfDayString;
 	}
 
-	// Healthy/diseased/etc.
+	// 2686:010F..01C3 (status.rs): list all active negative conditions, spell flags, and fortified attributes.
 	std::string GetStatusEffectString(const Player &player, const ExeData &exeData)
 	{
-		const bool isDiseased = player.effectsState.isDiseased();
+		const PlayerEffectsState &fx = player.effectsState;
+		const bool isDiseased = fx.isDiseased();
+		const bool isPoisoned = fx.isPoisoned();
 		const bool isCriticallyHurt = player.isHealthCriticallyLow();
-		const bool isDrunk = player.effectsState.isDrunk();
-		const bool isParalyzed = player.effectsState.isParalyzed();
+		const bool isDrunk = fx.isDrunk();
+		const bool isParalyzed = fx.isParalyzed();
+		const bool isCursed = fx.isCursed();
+		const bool isBurning = (fx.regenSecondsRemaining > 0.0) && (fx.regenAmount < 0);
 
-		std::string text = exeData.status.effect;
+		auto appendCondition = [&exeData](std::string &out, int effectIndex)
+		{
+			if ((effectIndex < 0) || (effectIndex >= static_cast<int>(std::size(exeData.status.effectsList))))
+			{
+				return;
+			}
+			std::string line = exeData.status.effect;
+			const size_t pos = line.find("%s");
+			if (pos != std::string::npos)
+			{
+				line.replace(pos, 2, exeData.status.effectsList[effectIndex]);
+			}
+			out += line;
+		};
 
-		int effectStrIndex = 0;
+		std::string text;
+		bool hasNegativeCondition = false;
+
 		if (isDiseased)
 		{
-			effectStrIndex = 1;
-		}
-		else if (isCriticallyHurt)
-		{
-			effectStrIndex = 3;
-		}
-		else if (isDrunk)
-		{
-			effectStrIndex = 4;
-		}
-
-		const std::string &effectStr = exeData.status.effectsList[effectStrIndex];
-		size_t index = text.find("%s");
-		text.replace(index, 2, effectStr);
-
-		if (isDiseased)
-		{
+			hasNegativeCondition = true;
+			appendCondition(text, 1);
 			const Span<const std::string> diseaseNames = exeData.status.diseaseNames;
-			const int diseaseNameIndex = player.effectsState.diseaseID - 10;
-
-			const std::string &diseaseValueStr = diseaseNames[diseaseNameIndex];
-			std::string diseaseStr = exeData.status.disease;
-			index = diseaseStr.find("%s");
-			diseaseStr.replace(index, 2, diseaseValueStr);
-			text += diseaseStr;
+			const int diseaseNameIndex = fx.diseaseID - 10;
+			if ((diseaseNameIndex >= 0) && (diseaseNameIndex < diseaseNames.getCount()))
+			{
+				std::string diseaseStr = exeData.status.disease;
+				const size_t pos = diseaseStr.find("%s");
+				if (pos != std::string::npos)
+				{
+					diseaseStr.replace(pos, 2, diseaseNames[diseaseNameIndex]);
+				}
+				text += diseaseStr;
+			}
 		}
 
+		if (isPoisoned)
+		{
+			hasNegativeCondition = true;
+			appendCondition(text, 2);
+		}
+		if (isDrunk)
+		{
+			hasNegativeCondition = true;
+			appendCondition(text, 4);
+		}
 		if (isParalyzed)
 		{
-			std::string paralyzedStr = exeData.status.effect;
-			const std::string &paralyzedValueStr = exeData.status.effectsList[20];
-			index = paralyzedStr.find("%s");
-			paralyzedStr.replace(index, 2, paralyzedValueStr);
-			text += paralyzedStr;
+			hasNegativeCondition = true;
+			appendCondition(text, 20);
+		}
+		if (isCursed)
+		{
+			hasNegativeCondition = true;
+			appendCondition(text, 21);
+		}
+		if (isBurning)
+		{
+			hasNegativeCondition = true;
+			appendCondition(text, 22);
+		}
+		if (isCriticallyHurt)
+		{
+			hasNegativeCondition = true;
+			appendCondition(text, 3);
+		}
+
+		// Active spell flags (2686:010F / status.rs:245-261):
+		// bit 0..12 => effectsList[5..17] (skipping 13): 7=Fire(0), 8=Cold(1), 9=Shock(3), 10=Magic(4), 11=Poison(2).
+		if (fx.isInvisible()) appendCondition(text, 5);
+		if (fx.hasSanctuary()) appendCondition(text, 6);
+		if (fx.resistSeconds[0] > 0.0) appendCondition(text, 7);
+		if (fx.resistSeconds[1] > 0.0) appendCondition(text, 8);
+		if (fx.resistSeconds[3] > 0.0) appendCondition(text, 9);
+		if (fx.resistSeconds[4] > 0.0) appendCondition(text, 10);
+		if (fx.resistSeconds[2] > 0.0) appendCondition(text, 11);
+		if (fx.isLevitating()) appendCondition(text, 12);
+		if (fx.isSilenced()) appendCondition(text, 14);
+		if (fx.spellAbsorbSeconds > 0.0) appendCondition(text, 15);
+		if (fx.reflectSeconds > 0.0) appendCondition(text, 16);
+		if (fx.resistSpellSeconds > 0.0) appendCondition(text, 17);
+		if (fx.spellAbsorb > 0) appendCondition(text, 18);
+		if ((fx.regenSecondsRemaining > 0.0) && (fx.regenAmount > 0)) appendCondition(text, 19);
+
+		if (!hasNegativeCondition)
+		{
+			appendCondition(text, 0);
+		}
+
+		// Fortified attributes (2686:01C3).
+		const Span<const PrimaryAttribute> baseAttrs = static_cast<const PrimaryAttributes&>(player.primaryAttributes).getView();
+		for (int i = 0; i < baseAttrs.getCount(); i++)
+		{
+			if (fx.attributeBonus[i] > 0)
+			{
+				std::string fortLine = exeData.status.fortify;
+				const size_t pos = fortLine.find("%s");
+				if (pos != std::string::npos)
+				{
+					fortLine.replace(pos, 2, baseAttrs[i].name);
+				}
+				text += fortLine;
+			}
 		}
 
 		text = String::replace(text, '\r', '\n');
-
-		// Remove newline on end.
-		text.pop_back();
+		if (!text.empty() && (text.back() == '\n'))
+		{
+			text.pop_back();
+		}
 
 		return text;
 	}
@@ -191,8 +260,7 @@ std::string GameWorldUiModel::getStatusButtonText(Game &game)
 	index = baseText.find("%d", index);
 	baseText.replace(index, 2, std::to_string(currentWeight));
 
-	const PrimaryAttributes &primaryAttributes = player.primaryAttributes;
-	const int weightCapacity = ArenaPlayerUtils::calculateMaxWeight(primaryAttributes.strength.maxValue); // @todo use current value instead
+	const int weightCapacity = ArenaPlayerUtils::calculateMaxWeight(player.getAttributeCurrent(0));
 	index = baseText.find("%d", index);
 	baseText.replace(index, 2, std::to_string(weightCapacity));
 
@@ -414,8 +482,8 @@ std::string GameWorldUiModel::getLockDifficultyMessage(int lockLevel, const ExeD
 
 std::string GameWorldUiModel::getKeyPickUpMessage(int keyID, const ExeData &exeData)
 {
-	DebugAssertIndex(exeData.status.keyNames, keyID);
-	const std::string &keyName = exeData.status.keyNames[keyID];
+	const int keyNameIndex = (keyID >= 0) ? (keyID % static_cast<int>(std::size(exeData.status.keyNames))) : 0;
+	const std::string &keyName = exeData.status.keyNames[keyNameIndex];
 
 	std::string keyPickupMessage = exeData.status.keyPickedUp;
 	size_t replaceIndex = keyPickupMessage.find("%s");
@@ -425,8 +493,8 @@ std::string GameWorldUiModel::getKeyPickUpMessage(int keyID, const ExeData &exeD
 
 std::string GameWorldUiModel::getDoorUnlockWithKeyMessage(int keyID, const ExeData &exeData)
 {
-	DebugAssertIndex(exeData.status.keyNames, keyID);
-	const std::string &keyName = exeData.status.keyNames[keyID];
+	const int keyNameIndex = (keyID >= 0) ? (keyID % static_cast<int>(std::size(exeData.status.keyNames))) : 0;
+	const std::string &keyName = exeData.status.keyNames[keyNameIndex];
 
 	std::string doorUnlockMessage = exeData.status.doorUnlockedWithKey;
 	size_t replaceIndex = doorUnlockMessage.find("%s");
@@ -434,7 +502,7 @@ std::string GameWorldUiModel::getDoorUnlockWithKeyMessage(int keyID, const ExeDa
 	return doorUnlockMessage;
 }
 
-std::string GameWorldUiModel::getStaminaExhaustedMessage(bool isSwimming, bool isParalyzed, bool isInterior, bool isNight, const ExeData &exeData)
+std::string GameWorldUiModel::getStaminaExhaustedMessage(bool isSwimming, bool isParalyzed, bool anyEnemiesNearby, const ExeData &exeData)
 {
 	std::string text;
 
@@ -449,7 +517,7 @@ std::string GameWorldUiModel::getStaminaExhaustedMessage(bool isSwimming, bool i
 			text = exeData.status.staminaDrowning;
 		}
 	}
-	else if (!isInterior && isNight)
+	else if (anyEnemiesNearby)
 	{
 		text = exeData.status.staminaExhaustedDeath;
 	}
@@ -1427,7 +1495,11 @@ DebugVoxelVisibilityQuadtreeState GameWorldUiView::allocDebugVoxelVisibilityQuad
 void GameWorldUiController::onPopUpSelected(Game &game)
 {
 	UiManager &uiManager = game.uiManager;
-	uiManager.disableTopMostContext();
+	const UiContextInstanceID topMostContextInstID = uiManager.getTopMostActiveContext();
+	if ((topMostContextInstID >= 0) && (uiManager.getContextName(topMostContextInstID) != GameWorldUI::ContextName))
+	{
+		uiManager.disableTopMostContext();
+	}
 	GameWorldUI::onPauseChanged(false); // Assumes there are no other popups underneath.
 }
 
@@ -1473,6 +1545,21 @@ void GameWorldUiController::onEnemyCorpseInteracted(Game &game, EntityInstanceID
 {
 	EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
 	const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+	if (entityInst.behaviorStateID >= 0)
+	{
+		EntityBehaviorState &behaviorState = entityChunkManager.behaviorStates.get(entityInst.behaviorStateID);
+		if ((behaviorState.type == EntityBehaviorStateType::Enemy) && (behaviorState.enemy.carriedKeyID >= 0))
+		{
+			// 25CA:0233 / 292B:07FB (talk.rs:1302): a waking flat took a '+' key from its square; looting its corpse gives the key.
+			const int keyID = behaviorState.enemy.carriedKeyID;
+			behaviorState.enemy.carriedKeyID = -1;
+			game.player.addToKeyInventory(keyID);
+			const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+			GameWorldUiController::onKeyPickedUp(game, keyID, exeData, []() { });
+			return;
+		}
+	}
+
 	ItemInventory &enemyItemInventory = entityChunkManager.itemInventories.get(entityInst.itemInventoryInstID);
 
 	if (enemyItemInventory.getOccupiedSlotCount() > 0)
@@ -1488,6 +1575,18 @@ void GameWorldUiController::onEnemyCorpseInteracted(Game &game, EntityInstanceID
 
 void GameWorldUiController::onEnemyCorpseInteractedFirstTime(Game &game, EntityInstanceID entityInstID, const EntityDefinition &entityDef)
 {
+	EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
+	const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+	if (entityInst.behaviorStateID >= 0)
+	{
+		EntityBehaviorState &behaviorState = entityChunkManager.behaviorStates.get(entityInst.behaviorStateID);
+		if ((behaviorState.type == EntityBehaviorStateType::Enemy) && (behaviorState.enemy.carriedKeyID >= 0))
+		{
+			GameWorldUiController::onEnemyCorpseInteracted(game, entityInstID, entityDef);
+			return;
+		}
+	}
+
 	ArenaRandom &arenaRandom = game.arenaRandom;
 
 	int corpseGoldCount = 0;
@@ -1627,6 +1726,21 @@ void GameWorldUiController::onStaticNpcInteracted(Game &game, EntityInstanceID e
 		DebugAssert(entityDef.type == EntityDefinitionType::StaticNPC);
 		const StaticNpcShopkeeperEntityDefinition &staticNpcShopkeeperEntityDef = entityDef.staticNpc.shopkeeper;
 		const ConversationMessageBoxType messageBoxType = GetShopkeeperConversationMessageBoxType(staticNpcShopkeeperEntityDef.type);
+		if (GameWorldUI::tryAdvanceErrand(messageBoxType))
+		{
+			return;
+		}
+
+		if ((messageBoxType == ConversationMessageBoxType::Tavern) && GameWorldUI::tryOfferTavernErrand())
+		{
+			return;
+		}
+
+		if ((messageBoxType == ConversationMessageBoxType::Tavern) && GameWorldUI::tryStartArtifactInformant())
+		{
+			return;
+		}
+
 		GameWorldUI::showConversationMessageBox(messageBoxType);
 	}
 	else if (staticNpcEntityDefType == StaticNpcEntityDefinitionType::TavernPatron)
@@ -1646,6 +1760,25 @@ void GameWorldUiController::onStaticNpcInteracted(Game &game, EntityInstanceID e
 	}
 	else if (staticNpcEntityDefType == StaticNpcEntityDefinitionType::Ruler)
 	{
+		if (GameWorldUI::tryAdvanceErrand(ConversationMessageBoxType::Citizen))
+		{
+			return;
+		}
+
+		if (mapDef.getMapType() == MapType::Interior)
+		{
+			const MapDefinitionInterior &interior = mapDef.getSubDefinition().interior;
+			if (GameWorldUI::tryStaffPerson(interior.interiorType, interior.displayName))
+			{
+				return;
+			}
+		}
+
+		if (GameWorldUI::tryOfferProvinceQuest())
+		{
+			return;
+		}
+
 		const std::string text = "Ruler not implemented.";
 		GameWorldUI::showTextPopUp(text.c_str(), GameWorldUiView::StatusPopUpFontName, GameWorldUiView::StatusPopUpTextAlignment);
 	}
@@ -1713,17 +1846,17 @@ void GameWorldUiController::onHealthDepleted(Game &game)
 	GameWorldUiController::onShowPlayerDeathCinematic(game);
 }
 
-void GameWorldUiController::onStaminaExhausted(Game &game, bool isSwimming, bool isParalyzed, bool isInterior, bool isNight)
+void GameWorldUiController::onStaminaExhausted(Game &game, bool isSwimming, bool isParalyzed, bool anyEnemiesNearby)
 {
 	const BinaryAssetLibrary &binaryAssetLibrary = BinaryAssetLibrary::getInstance();
 	const ExeData &exeData = binaryAssetLibrary.getExeData();
-	const std::string text = GameWorldUiModel::getStaminaExhaustedMessage(isSwimming, isParalyzed, isInterior, isNight, exeData);
+	const std::string text = GameWorldUiModel::getStaminaExhaustedMessage(isSwimming, isParalyzed, anyEnemiesNearby, exeData);
 
-	auto callback = [&game, isSwimming, isInterior, isNight, &exeData]()
+	auto callback = [&game, isSwimming, anyEnemiesNearby, &exeData]()
 	{
 		GameWorldUiController::onPopUpSelected(game);
 
-		const bool isPlayerDying = isSwimming || (!isInterior && isNight);
+		const bool isPlayerDying = isSwimming || anyEnemiesNearby;
 		if (isPlayerDying)
 		{
 			GameWorldUiController::onShowPlayerDeathCinematic(game);

@@ -473,6 +473,7 @@ bool Game::init()
 
 	// Random seed.
 	this->random.init();
+	this->arenaRandom.srand(static_cast<uint32_t>(this->random.next()) | 1u);
 
 	// Initialize debug display.
 	UiElementInitInfo debugTextBoxElementInitInfo;
@@ -699,7 +700,12 @@ void Game::handleContextChanges()
 			this->uiManager.endContext(activeContextName.c_str(), *this);
 		}
 
-		this->uiManager.beginContext(this->nextContextName.c_str(), *this);
+		// The world stays enabled under a film. Closing the film returns to it.
+		if (!this->uiManager.isContextEnabled(this->nextContextName.c_str()))
+		{
+			this->uiManager.beginContext(this->nextContextName.c_str(), *this);
+		}
+
 		this->nextContextName.clear();
 	}
 }
@@ -980,6 +986,13 @@ void Game::loop()
 					this->gameState.clearLevelTransitionCalculation();
 				}
 
+				if (this->gameState.hasPendingRiddleTrigger())
+				{
+					const CoordInt3 riddleCoord = this->gameState.getPendingRiddleCoord();
+					this->gameState.clearPendingRiddleTrigger();
+					GameWorldUI::showRiddlePrompt(riddleCoord);
+				}
+
 				const WorldDouble3 newPlayerPosition = this->player.getEyePosition();
 				const ChunkInt2 newPlayerChunk = VoxelUtils::worldPointToChunk(newPlayerPosition);
 				const Degrees newPlayerYaw = this->player.angleX;
@@ -1123,6 +1136,7 @@ void Game::loop()
 		// End-of-frame clean up.
 		try
 		{
+			this->gameState.recordPendingDestroyedEntities(*this);
 			this->sceneManager.endFrame(this->physicsSystem, this->renderer);
 		}
 		catch (const std::exception &e)

@@ -8,6 +8,7 @@
 #include "../Assets/ArenaSoundName.h"
 #include "../Combat/CombatLogic.h"
 #include "../Game/Game.h"
+#include "../Spells/SpellCast.h"
 #include "../Voxels/VoxelUtils.h"
 #include "../World/MapLogic.h"
 #include "../World/MapType.h"
@@ -106,14 +107,44 @@ namespace
 		{
 			const EntityInstance &projectileEntityInst = entityChunkManager.entities.get(projectileEntityInstID);
 			const EntitySpellState &projectileSpellState = entityChunkManager.spellStates.get(projectileEntityInst.spellStateID);
+			if (projectileSpellState.isLightBall())
+			{
+				entityChunkManager.queueEntityDestroy(projectileEntityInstID, true);
+				return;
+			}
+
 			const JPH::RVec3 projectilePhysicsPosition = projectileBody.GetPosition();
 			const WorldDouble3 projectileWorldPosition(
 				static_cast<SNDouble>(projectilePhysicsPosition.GetX()),
 				static_cast<double>(projectilePhysicsPosition.GetY()),
 				static_cast<WEDouble>(projectilePhysicsPosition.GetZ()));
 
-			const EntityInitInfo explosionEntityInitInfo = CombatLogic::getSpellExplosionEntityInitInfo(projectileSpellState.spellIndex, projectileWorldPosition);
+			const EntityInitInfo explosionEntityInitInfo = CombatLogic::getSpellExplosionEntityInitInfo(projectileSpellState.visualIndex, projectileWorldPosition);
 			gameState.queueEntityInstantiate(explosionEntityInitInfo);
+
+			if (SpellCast::isAreaAtRangeSpell(game.player, projectileSpellState.spellIndex))
+			{
+				constexpr double areaSpellRadius = 3.0;
+				game.audioManager.playSoundOneShot(ArenaSoundName::Explode, projectileWorldPosition);
+				if (projectileSpellState.isEnemySpell)
+				{
+					const double distToPlayer = (game.player.getEyePosition() - projectileWorldPosition).length();
+					if (distToPlayer <= areaSpellRadius)
+					{
+						gameState.addCombatEntityResult(projectileSpellState.casterEntityInstID, CombatResultSourceType::EnemySpellProjectile, projectileEntityInstID);
+					}
+				}
+				else
+				{
+					CombatHitSearchResult hitSearchResult;
+					CombatLogic::getHitSearchResult(projectileWorldPosition, areaSpellRadius, gameState.getActiveCeilingScale(),
+						game.sceneManager.voxelChunkManager, entityChunkManager, &hitSearchResult);
+					for (int i = 0; i < hitSearchResult.entityCount; i++)
+					{
+						gameState.addCombatEntityResult(hitSearchResult.entities[i], CombatResultSourceType::PlayerSpellProjectile, projectileEntityInstID);
+					}
+				}
+			}
 		}
 
 		entityChunkManager.queueEntityDestroy(projectileEntityInstID, true); // @todo shouldn't need to notify chunk of a projectile dying
@@ -157,9 +188,57 @@ namespace
 			break;
 		}
 
+		if (projectileVfxAnimType == VfxEntityAnimationType::SpellProjectile)
+		{
+			const EntityInstance &projectileEntityInst = entityChunkManager.entities.get(projectileEntityInstID);
+			if (projectileEntityInst.spellStateID >= 0)
+			{
+				const EntitySpellState &projSpellState = entityChunkManager.spellStates.get(projectileEntityInst.spellStateID);
+				if (projSpellState.isLightBall())
+				{
+					entityChunkManager.queueEntityDestroy(projectileEntityInstID, true);
+					return;
+				}
+
+				if (projSpellState.isEnemySpell)
+				{
+					// Enemy spells fly past their caster and other enemies toward the player.
+					return;
+				}
+			}
+		}
+
 		std::lock_guard<std::mutex> lockGuard(ProjectileVsEntityMutex);
 
 		gameState.addCombatEntityResult(entityInstID, sourceType, projectileEntityInstID);
+
+		if (projectileVfxAnimType == VfxEntityAnimationType::SpellProjectile)
+		{
+			const EntityInstance &projectileEntityInst = entityChunkManager.entities.get(projectileEntityInstID);
+			if (projectileEntityInst.spellStateID >= 0)
+			{
+				const EntitySpellState &projSpellState = entityChunkManager.spellStates.get(projectileEntityInst.spellStateID);
+				if (!projSpellState.isEnemySpell && SpellCast::isAreaAtRangeSpell(game.player, projSpellState.spellIndex))
+				{
+					const JPH::RVec3 projPos = projectileBody.GetPosition();
+					const WorldDouble3 impactPos(
+						static_cast<SNDouble>(projPos.GetX()),
+						static_cast<double>(projPos.GetY()),
+						static_cast<WEDouble>(projPos.GetZ()));
+					game.audioManager.playSoundOneShot(ArenaSoundName::Explode, impactPos);
+					CombatHitSearchResult hitSearchResult;
+					CombatLogic::getHitSearchResult(impactPos, 3.0, gameState.getActiveCeilingScale(),
+						game.sceneManager.voxelChunkManager, entityChunkManager, &hitSearchResult);
+					for (int i = 0; i < hitSearchResult.entityCount; i++)
+					{
+						if (hitSearchResult.entities[i] != entityInstID)
+						{
+							gameState.addCombatEntityResult(hitSearchResult.entities[i], sourceType, projectileEntityInstID);
+						}
+					}
+				}
+			}
+		}
 
 		entityChunkManager.queueEntityDestroy(projectileEntityInstID, true); // @todo shouldn't need to notify chunk of a projectile dying
 	}
@@ -259,10 +338,33 @@ void PhysicsContactListener::OnContactAdded(const JPH::Body &body1, const JPH::B
 	}
 	else if (isPlayerVsEntityCollision)
 	{
-		/*if (otherBody->IsSensor())
+		const EntityInstance &hitEntityInst = entityChunkManager.entities.get(otherBodyEntityInstanceID);
+		const EntityDefinition &hitEntityDef = entityChunkManager.getEntityDef(hitEntityInst.defID);
+		if ((hitEntityDef.type == EntityDefinitionType::Vfx) &&
+			(hitEntityDef.vfx.type == VfxEntityAnimationType::SpellProjectile) &&
+			(hitEntityInst.spellStateID >= 0))
 		{
-			OnPlayerVsEntitySensorContactAdded(*playerBody, *otherBody, this->game);
-		}*/
+			const EntitySpellState &projSpellState = entityChunkManager.spellStates.get(hitEntityInst.spellStateID);
+			if (projSpellState.isEnemySpell && !projSpellState.isLightBall())
+			{
+				std::lock_guard<std::mutex> lockGuard(ProjectileVsEntityMutex);
+				GameState &gameState = this->game.gameState;
+				gameState.addCombatEntityResult(projSpellState.casterEntityInstID, CombatResultSourceType::EnemySpellProjectile, otherBodyEntityInstanceID);
+
+				const JPH::RVec3 projPos = otherBody->GetPosition();
+				const WorldDouble3 worldPos(
+					static_cast<SNDouble>(projPos.GetX()),
+					static_cast<double>(projPos.GetY()),
+					static_cast<WEDouble>(projPos.GetZ()));
+				const EntityInitInfo explosionInfo = CombatLogic::getSpellExplosionEntityInitInfo(projSpellState.visualIndex, worldPos);
+				if (explosionInfo.defID >= 0)
+				{
+					gameState.queueEntityInstantiate(explosionInfo);
+				}
+
+				entityChunkManager.queueEntityDestroy(otherBodyEntityInstanceID, true);
+			}
+		}
 	}
 	else if (isProjectileVsVoxelCollision)
 	{

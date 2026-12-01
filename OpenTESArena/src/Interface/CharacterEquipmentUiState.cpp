@@ -1,16 +1,28 @@
+#include <algorithm>
+#include <cctype>
+
 #include "CharacterEquipmentUiState.h"
+#include "GameWorldUiState.h"
+#include "Spellmaker.h"
 #include "CharacterSheetUiMVC.h"
 #include "CharacterUiState.h"
 #include "CommonUiMVC.h"
 #include "InventoryUiMVC.h"
 #include "../Assets/ArenaPortraitUtils.h"
 #include "../Assets/BinaryAssetLibrary.h"
+#include "../Assets/TextAssetLibrary.h"
+#include "../Math/Random.h"
 #include "../Game/Game.h"
 #include "../Input/InputActionMapName.h"
 #include "../Input/InputActionName.h"
+#include "../Items/ArenaItemUtils.h"
+#include "../Items/ItemInstance.h"
 #include "../Items/ItemLibrary.h"
 #include "../Stats/CharacterClassLibrary.h"
+#include "../WorldMap/ProvinceLibrary.h"
 #include "../UI/FontLibrary.h"
+#include "../UI/TextRenderUtils.h"
+#include "../UI/UiListBox.h"
 #include "../World/MapType.h"
 
 #include "components/utilities/String.h"
@@ -22,6 +34,184 @@ namespace
 
 	constexpr char ElementName_InventoryListBox[] = "CharacterEquipmentInventoryListBox";	
 	constexpr char ElementName_InventoryListBoxHighlight[] = "CharacterEquipmentInventoryListBoxHighlight";
+
+	const std::string &QuestListName(const std::string *names, int count, int index)
+	{
+		static const std::string empty;
+		if ((index < 0) || (index >= count))
+		{
+			return empty;
+		}
+
+		return names[index];
+	}
+
+	std::string QuestItemLine(const std::string &name)
+	{
+		std::string line = name;
+		if (!line.empty() && (line[0] >= 'a') && (line[0] <= 'z'))
+		{
+			line[0] = static_cast<char>(line[0] - 0x20);
+		}
+
+		return line;
+	}
+
+	std::string QuestPersonLine(const QuestRecord &record, bool chopLastLetter, int nameIndex)
+	{
+		std::string line = GameWorldUI::getQuestPersonName(record);
+		if (chopLastLetter && !line.empty())
+		{
+			line.pop_back();
+		}
+
+		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+		line += exeData.equipment.questPersonJoin;
+		if (record.stage == 4)
+		{
+			line += QuestListName(exeData.equipment.questFetchNames, static_cast<int>(std::size(exeData.equipment.questFetchNames)), nameIndex);
+		}
+		else
+		{
+			line += QuestListName(exeData.equipment.questPlaceKinds, static_cast<int>(std::size(exeData.equipment.questPlaceKinds)), nameIndex);
+		}
+
+		return line;
+	}
+
+	void AppendQuestInventoryLines(Game &game, UiElementInstanceID listBoxElementInstID)
+	{
+		// 1194:A206. Lines after the player's items. The staff's pieces are the main quest.
+		UiManager &uiManager = game.uiManager;
+		const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+		const auto addLine = [&uiManager, listBoxElementInstID](const std::string &text)
+		{
+			if (text.empty())
+			{
+				return;
+			}
+
+			UiListBoxItem listBoxItem;
+			listBoxItem.init(text, InventoryUiView::ItemQuestColor, [](MouseButtonType) {});
+			uiManager.insertBackListBoxItem(listBoxElementInstID, std::move(listBoxItem));
+		};
+
+		for (const QuestRecord &record : game.player.quests.errands)
+		{
+			if (record.kind != QuestRecord::KindUnderway)
+			{
+				continue;
+			}
+
+			if (record.stage == 3)
+			{
+				addLine(QuestPersonLine(record, false, record.amount));
+			}
+			else if ((record.stage == 0) || record.goalReached)
+			{
+				const int index = (record.goalKind * 10) + (record.amount & 0xFF);
+				addLine(QuestItemLine(QuestListName(exeData.equipment.questErrandItemNames, static_cast<int>(std::size(exeData.equipment.questErrandItemNames)), index)));
+			}
+		}
+
+		for (const QuestRecord &record : game.player.quests.provinceQuests)
+		{
+			if (record.kind != QuestRecord::KindUnderway)
+			{
+				continue;
+			}
+
+			if (record.stage == 6)
+			{
+				continue;
+			}
+
+			if (record.stage == 3)
+			{
+				addLine(QuestPersonLine(record, false, record.amount));
+				continue;
+			}
+
+			if (((record.stage == 4) || (record.stage == 5)) && !record.goalReached)
+			{
+				continue;
+			}
+
+			if (record.stage == 5)
+			{
+				addLine(QuestPersonLine(record, false, record.amount));
+			}
+			else if (record.stage == 4)
+			{
+				addLine(QuestPersonLine(record, true, record.detail - 0x18));
+			}
+			else if ((record.stage == 0) || record.goalReached)
+			{
+				addLine(QuestItemLine(QuestListName(exeData.equipment.questProvinceItemNames, static_cast<int>(std::size(exeData.equipment.questProvinceItemNames)), record.amount)));
+			}
+		}
+
+		// 2433:083D. Legacy fallback for old saves where artifact wasn't in an inventory slot yet, then the staff line.
+		bool hasInventoryArtifact = false;
+		const ItemLibrary &questItemLibrary = ItemLibrary::getInstance();
+		for (int slotIdx = 0; slotIdx < game.player.inventory.getTotalSlotCount(); slotIdx++)
+		{
+			const ItemInstance &slotInst = game.player.inventory.getSlot(slotIdx);
+			if (slotInst.isValid() && questItemLibrary.getDefinition(slotInst.defID).isArtifact)
+			{
+				hasInventoryArtifact = true;
+				break;
+			}
+		}
+
+		if (game.player.artifactHeld && !hasInventoryArtifact)
+		{
+			int step = game.player.artifactHeldStep;
+			if ((step < 0) || (step >= static_cast<int>(std::size(exeData.quests.artifactNames))))
+			{
+				step = 0;
+			}
+
+			const std::string artifactName = exeData.quests.artifactNames[step];
+			UiListBoxItem artifactItem;
+			artifactItem.init(artifactName, InventoryUiView::ItemQuestColor, [step, artifactName](MouseButtonType mouseButtonType)
+			{
+				Game &usedGame = *CharacterEquipmentUI::state.game;
+				if (mouseButtonType == MouseButtonType::Right)
+				{
+					// 1194:7E44. Artifact card: name, condition, and TEMPLATE.DAT 1F9h + step description.
+					const ExeData &cardExeData = BinaryAssetLibrary::getInstance().getExeData();
+					const int condIndex = ItemCondition::nameIndex(usedGame.player.artifactCondition, 25000);
+					const std::string &condName = cardExeData.equipment.itemConditionNames[condIndex];
+					const std::string condLine = String::format(cardExeData.equipment.itemDetailCondition.c_str(), condName.c_str());
+					const ArenaTemplateDat &templateDat = TextAssetLibrary::getInstance().templateDat;
+					const ArenaTemplateDatEntry &entry = templateDat.getEntry(0x1F9 + step);
+					std::string desc = entry.values.empty() ? std::string() : usedGame.dialogueManager.getSubstitutedText(entry.values.front().c_str(), 48);
+					const std::string cardText = desc.empty()
+						? String::format("%s\n%s", artifactName.c_str(), condLine.c_str())
+						: String::format("%s\n%s\n\n%s", artifactName.c_str(), condLine.c_str(), desc.c_str());
+					CharacterEquipmentUI::showItemDetail(cardText.c_str(), CharacterEquipmentUiView::ItemDetailDefaultTextColor);
+					return;
+				}
+
+				GameWorldUI::useArtifact(usedGame);
+				usedGame.setNextContext(GameWorldUI::ContextName);
+			});
+			uiManager.insertBackListBoxItem(listBoxElementInstID, std::move(artifactItem));
+		}
+
+		if (game.player.staffPieces > 0)
+		{
+			std::string line = exeData.quests.staffPieces;
+			const size_t mark = line.find("%d");
+			if (mark != std::string::npos)
+			{
+				line.replace(mark, 2, std::to_string(game.player.staffPieces));
+			}
+
+			addLine(line);
+		}
+	}
 
 	UiListBoxItemCallback MakeInventoryListBoxItemCallback(Game &game, UiElementInstanceID listBoxElementInstID, int inventorySlotIndex)
 	{
@@ -41,7 +231,7 @@ namespace
 
 			if (mouseButtonType == MouseButtonType::Left)
 			{
-				if (!itemDef.isEquippable)
+				if (!itemDef.isEquippable || (!itemInst.isEquipped && (itemInst.maxCondition > 0) && (itemInst.condition == 0)))
 				{
 					std::string unequippableItemStr = exeData.equipment.unequippableItem;
 					unequippableItemStr.pop_back(); // Clean up newline
@@ -58,45 +248,53 @@ namespace
 					return;
 				}
 
-				bool isSimilarItemAlreadyEquipped = false; // Only matters for jewelry
+				bool isSimilarItemAlreadyEquipped = false; // Only matters when equipping non-artifact jewelry
 				std::string similarItemBaseName;
-				for (int i = 0; i < playerInventory.getTotalSlotCount(); i++)
+				if (!itemInst.isEquipped && !itemDef.isArtifact)
 				{
-					if (i == inventorySlotIndex)
+					for (int i = 0; i < playerInventory.getTotalSlotCount(); i++)
 					{
-						continue;
-					}
-
-					ItemInstance &currentItemInst = playerInventory.getSlot(i);
-					if (currentItemInst.isValid() && currentItemInst.isEquipped)
-					{
-						const ItemDefinition &currentItemDef = itemLibrary.getDefinition(currentItemInst.defID);
-						const ItemType currentItemType = currentItemDef.type;
-						if (currentItemType == itemDef.type)
+						if (i == inventorySlotIndex)
 						{
-							if (currentItemType == ItemType::Accessory)
+							continue;
+						}
+
+						ItemInstance &currentItemInst = playerInventory.getSlot(i);
+						if (currentItemInst.isValid() && currentItemInst.isEquipped)
+						{
+							const ItemDefinition &currentItemDef = itemLibrary.getDefinition(currentItemInst.defID);
+							if (currentItemDef.isArtifact)
 							{
-								const ArenaAccessoryTypeID currentAccessoryTypeID = currentItemDef.accessory.typeID;
-								if (currentAccessoryTypeID == itemDef.accessory.typeID)
-								{
-									DebugAssertIndex(exeData.equipment.enhancementItemNames, currentAccessoryTypeID);
-									similarItemBaseName = exeData.equipment.enhancementItemNames[currentAccessoryTypeID];
-								}
-							}
-							else if (currentItemType == ItemType::Trinket)
-							{
-								const ArenaTrinketTypeID currentTrinketTypeID = currentItemDef.trinket.typeID;
-								if (currentTrinketTypeID == itemDef.trinket.typeID)
-								{
-									DebugAssertIndex(exeData.equipment.spellcastingItemNames, currentTrinketTypeID);
-									similarItemBaseName = exeData.equipment.spellcastingItemNames[currentTrinketTypeID];
-								}
+								continue;
 							}
 
-							if (!similarItemBaseName.empty())
+							const ItemType currentItemType = currentItemDef.type;
+							if (currentItemType == itemDef.type)
 							{
-								isSimilarItemAlreadyEquipped = true;
-								break;
+								if (currentItemType == ItemType::Accessory)
+								{
+									const ArenaAccessoryTypeID currentAccessoryTypeID = currentItemDef.accessory.typeID;
+									if (currentAccessoryTypeID == itemDef.accessory.typeID)
+									{
+										DebugAssertIndex(exeData.equipment.enhancementItemNames, currentAccessoryTypeID);
+										similarItemBaseName = exeData.equipment.enhancementItemNames[currentAccessoryTypeID];
+									}
+								}
+								else if (currentItemType == ItemType::Trinket)
+								{
+									const ArenaTrinketTypeID currentTrinketTypeID = currentItemDef.trinket.typeID;
+									if (currentTrinketTypeID == itemDef.trinket.typeID)
+									{
+										DebugAssertIndex(exeData.equipment.spellcastingItemNames, currentTrinketTypeID);
+										similarItemBaseName = exeData.equipment.spellcastingItemNames[currentTrinketTypeID];
+									}
+								}
+
+								if (!similarItemBaseName.empty())
+								{
+									isSimilarItemAlreadyEquipped = true;
+									break;
+								}
 							}
 						}
 					}
@@ -120,6 +318,7 @@ namespace
 							const ItemDefinition &currentItemDef = itemLibrary.getDefinition(currentItemInst.defID);
 							if (predicate(currentItemDef))
 							{
+								player.setGearEnchantmentEquipped(currentItemInst, currentItemDef, false);
 								currentItemInst.isEquipped = false;
 
 								const int currentListBoxItemIndex = playerInventory.getValidSlotCountBeforeIndex(currentSlotIndex);
@@ -183,6 +382,7 @@ namespace
 					break;
 				}
 
+				player.setGearEnchantmentEquipped(itemInst, itemDef, !prevIsItemEquipped);
 				itemInst.isEquipped = !prevIsItemEquipped;
 
 				if (itemType == ItemType::Weapon)
@@ -197,8 +397,61 @@ namespace
 			}
 			else if (mouseButtonType == MouseButtonType::Right)
 			{
+				if (itemDef.isArtifact)
+				{
+					// 1194:7E44. Artifact card: name, condition, and TEMPLATE.DAT 1F9h + step description.
+					int step = player.artifactHeldStep;
+					if ((step < 0) || (step >= static_cast<int>(std::size(exeData.quests.artifactNames))))
+					{
+						step = 0;
+					}
+					const std::string artifactName = itemDef.getDisplayNameWithoutQty();
+					const int condIndex = ItemCondition::nameIndex(itemInst.condition, itemInst.maxCondition > 0 ? itemInst.maxCondition : 25000);
+					const std::string &condName = exeData.equipment.itemConditionNames[condIndex];
+					const std::string condLine = String::format(exeData.equipment.itemDetailCondition.c_str(), condName.c_str());
+					const ArenaTemplateDat &templateDat = TextAssetLibrary::getInstance().templateDat;
+					const ArenaTemplateDatEntry &entry = templateDat.getEntry(0x1F9 + step);
+					std::string desc = entry.values.empty() ? std::string() : game.dialogueManager.getSubstitutedText(entry.values.front().c_str(), 48);
+					std::string statLine;
+					if (itemType == ItemType::Armor)
+					{
+						statLine = String::format(exeData.equipment.itemDetailArmorNoWeight.c_str(), ArenaItemUtils::getArmorRating(itemDef, exeData));
+					}
+					else if (itemType == ItemType::Shield)
+					{
+						statLine = String::format(exeData.equipment.itemDetailArmorNoWeight.c_str(), ArenaItemUtils::getArmorRating(itemDef, exeData));
+					}
+					else if ((itemType == ItemType::Accessory) && !itemDef.accessory.isAttributeEnhancing())
+					{
+						statLine = String::format(exeData.equipment.itemDetailArmorNoWeight.c_str(), ArenaItemUtils::getArmorRating(itemDef, exeData));
+					}
+					else if (itemType == ItemType::Weapon)
+					{
+						statLine = String::format("Damage: %d-%d", itemDef.weapon.damageMin, itemDef.weapon.damageMax);
+					}
+					std::string cardText = artifactName;
+					if (!statLine.empty())
+					{
+						cardText += "\n" + statLine;
+					}
+					cardText += "\n" + condLine;
+					if (!desc.empty())
+					{
+						cardText += "\n\n" + desc;
+					}
+					CharacterEquipmentUI::showItemDetail(cardText.c_str(), CharacterEquipmentUiView::ItemDetailDefaultTextColor);
+					return;
+				}
+
+				if (!itemInst.identified && ((itemType == ItemType::Accessory) || (itemType == ItemType::Consumable) || (itemType == ItemType::Trinket)))
+				{
+					const std::string unknownName = itemDef.getShownName(false, 1);
+					CharacterEquipmentUI::showItemDetail(unknownName.c_str(), CharacterEquipmentUiView::ItemDetailDefaultTextColor);
+					return;
+				}
+
 				const std::string itemDisplayName = itemDef.getDisplayNameWithoutQty();
-				const int itemConditionNameIndex = 7; // @todo condition value logic
+				const int itemConditionNameIndex = ItemCondition::nameIndex(itemInst.condition, itemInst.maxCondition);
 
 				std::string itemDetailText;
 				switch (itemType)
@@ -208,7 +461,12 @@ namespace
 					const AccessoryItemDefinition &accessoryItemDef = itemDef.accessory;
 					if (accessoryItemDef.isAttributeEnhancing())
 					{
-						const int accessoryStatBonusAmount = 0; // @todo stat bonuses
+						int accessoryStatBonusAmount = 0;
+						if ((accessoryItemDef.typeID >= 0) &&
+							(accessoryItemDef.typeID < static_cast<int>(std::size(exeData.equipment.enhancementItemAttributeGains))))
+						{
+							accessoryStatBonusAmount = exeData.equipment.enhancementItemAttributeGains[accessoryItemDef.typeID];
+						}
 						const Span<const std::string> attributeNames = exeData.entities.attributeNames;
 						const std::string accessoryStatName = attributeNames[accessoryItemDef.attributeID];
 						const std::string accessoryStatBonusString = String::format(exeData.equipment.itemDetailStatBonus.c_str(), accessoryStatBonusAmount, accessoryStatName.c_str());
@@ -216,7 +474,7 @@ namespace
 					}
 					else
 					{
-						const int accessoryArmorValue = accessoryItemDef.armorClass;
+						const int accessoryArmorValue = ArenaItemUtils::getArmorRating(itemDef, exeData);
 						const std::string accessoryArmorValueString = String::format(exeData.equipment.itemDetailArmorNoWeight.c_str(), accessoryArmorValue);
 						itemDetailText = String::format("%s\n%s", itemDisplayName.c_str(), accessoryArmorValueString.c_str());
 					}
@@ -227,7 +485,7 @@ namespace
 				{
 					const ArmorItemDefinition &armorItemDef = itemDef.armor;
 					const double armorWeightKgs = armorItemDef.weight;
-					const int armorRating = armorItemDef.armorClass;
+					const int armorRating = ArenaItemUtils::getArmorRating(itemDef, exeData);
 					
 					std::string armorRatingAndWeightString;					
 					if (armorWeightKgs > 0.0)
@@ -260,7 +518,7 @@ namespace
 				{
 					const ShieldItemDefinition &shieldItemDef = itemDef.shield;
 					const double shieldWeightKgs = shieldItemDef.weight;
-					const int shieldArmorRating = shieldItemDef.armorClass;
+					const int shieldArmorRating = ArenaItemUtils::getArmorRating(itemDef, exeData);
 					const std::string shieldArmorRatingString = String::format(exeData.equipment.itemDetailArmor.c_str(), shieldArmorRating);
 					const std::string shieldWeightString = String::format("%.1f kgs", shieldWeightKgs);
 					const std::string shieldConditionName = exeData.equipment.itemConditionNames[itemConditionNameIndex];
@@ -270,7 +528,7 @@ namespace
 				}
 				case ItemType::Trinket:
 				{
-					const int trinketChargesLeft = 0; // @todo charges
+					const int trinketChargesLeft = (itemInst.charges >= 0) ? itemInst.charges : std::max(itemDef.trinket.charges, 0);
 					const std::string chargesLeftString = String::format(exeData.equipment.itemDetailChargesLeft.c_str(), trinketChargesLeft);
 					itemDetailText = String::format("%s\n%s", itemDisplayName.c_str(), chargesLeftString.c_str());
 					break;
@@ -377,6 +635,8 @@ void CharacterEquipmentUI::create(Game &game)
 		uiManager.insertBackListBoxItem(inventoryListBoxElementInstID, std::move(listBoxItem));
 	}
 
+	AppendQuestInventoryLines(game, inventoryListBoxElementInstID);
+
 	game.setCursorOverride(std::nullopt);
 
 	inputManager.setInputActionMapActive(InputActionMapName::CharacterEquipment, true);
@@ -384,6 +644,7 @@ void CharacterEquipmentUI::create(Game &game)
 
 void CharacterEquipmentUI::destroy()
 {
+	SpellmakerUi::closeSpellPage();
 	CharacterEquipmentUiState &state = CharacterEquipmentUI::state;
 	Game &game = *state.game;
 	UiManager &uiManager = game.uiManager;
@@ -420,9 +681,7 @@ void CharacterEquipmentUI::update(double dt)
 	Game &game = *state.game;
 	UiManager &uiManager = game.uiManager;
 
-	const Player &player = game.player;
-	const ItemInventory &playerInventory = player.inventory;
-	bool isListBoxHighlightVisible = playerInventory.getOccupiedSlotCount() > 0;
+	bool isListBoxHighlightVisible = uiManager.getListBoxItemCount(uiManager.getElementByName(ElementName_InventoryListBox)) > 0;
 
 	const UiElementInstanceID listBoxElementInstID = uiManager.getElementByName(ElementName_InventoryListBox);
 	const Rect listBoxRect = uiManager.getTransformGlobalRect(listBoxElementInstID);
@@ -656,12 +915,239 @@ void CharacterEquipmentUI::onExitButtonSelected(MouseButtonType mouseButtonType)
 	game.setNextContext(CharacterUI::ContextName);
 }
 
-void CharacterEquipmentUI::onSpellbookButtonSelected(MouseButtonType mouseButtonType)
+void CharacterEquipmentUI::showSpellbook()
 {
 	CharacterEquipmentUiState &state = CharacterEquipmentUI::state;
 	Game &game = *state.game;
-	DebugLogError("Not implemented: spellbook");
-	// @todo open character spellbook UI once that is made
+	const Player &player = game.player;
+	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(player.charClassDefID);
+	if (!charClassDef.castsMagic)
+	{
+		CharacterEquipmentUI::showItemDetail("You cannot cast spells.", CharacterEquipmentUiView::ItemDetailDefaultTextColor);
+		return;
+	}
+
+	struct KnownSpell
+	{
+		int index;
+		std::string name;
+	};
+
+	std::vector<KnownSpell> knownSpells;
+	for (int i = 0; i < Player::StandardSpellCount; i++)
+	{
+		if (!player.knownSpells[i])
+		{
+			continue;
+		}
+
+		const std::string name = player.getSpellDisplayName(i);
+		if (!name.empty())
+		{
+			knownSpells.push_back(KnownSpell { i, name });
+		}
+	}
+
+	for (int i = 0; i < Player::CustomSpellCount; i++)
+	{
+		if (!player.customSpellKnown[i])
+		{
+			continue;
+		}
+
+		const std::string name = player.getSpellDisplayName(Player::StandardSpellCount + i);
+		if (!name.empty())
+		{
+			knownSpells.push_back(KnownSpell { Player::StandardSpellCount + i, name });
+		}
+	}
+
+	std::sort(knownSpells.begin(), knownSpells.end(), [](const KnownSpell &a, const KnownSpell &b)
+	{
+		const size_t count = std::min(a.name.size(), b.name.size());
+		for (size_t i = 0; i < count; i++)
+		{
+			const int left = std::tolower(static_cast<unsigned char>(a.name[i]));
+			const int right = std::tolower(static_cast<unsigned char>(b.name[i]));
+			if (left != right)
+			{
+				return left < right;
+			}
+		}
+
+		return a.name.size() < b.name.size();
+	});
+
+	if (knownSpells.empty())
+	{
+		CharacterEquipmentUI::showItemDetail("You do not know any spells.", CharacterEquipmentUiView::ItemDetailDefaultTextColor);
+		return;
+	}
+
+	UiManager &uiManager = game.uiManager;
+	InputManager &inputManager = game.inputManager;
+	TextureManager &textureManager = game.textureManager;
+	Renderer &renderer = game.renderer;
+	uiManager.clearContextElements(state.dropItemModalContextInstID, inputManager, renderer);
+
+	constexpr int panelX = 28;
+	constexpr int panelY = 12;
+	constexpr int panelWidth = 264;
+	constexpr int panelHeight = 150;
+
+	UiElementInitInfo panelElementInitInfo;
+	panelElementInitInfo.name = "CharacterEquipmentSpellbookPanel";
+	panelElementInitInfo.position = Int2(panelX, panelY);
+	panelElementInitInfo.sizeType = UiTransformSizeType::Manual;
+	panelElementInitInfo.size = Int2(panelWidth, panelHeight);
+	const UiTextureID panelTextureID = uiManager.getOrAddTexture(UiTexturePatternType::Parchment, panelWidth, panelHeight, textureManager, renderer);
+	uiManager.createImage(panelElementInitInfo, panelTextureID, state.dropItemModalContextInstID, renderer);
+
+	UiElementInitInfo titleElementInitInfo;
+	titleElementInitInfo.name = "CharacterEquipmentSpellbookTitle";
+	titleElementInitInfo.position = Int2(panelX + (panelWidth / 2), panelY + 12);
+	titleElementInitInfo.pivotType = UiPivotType::Middle;
+	titleElementInitInfo.drawOrder = 2;
+
+	UiTextBoxInitInfo titleInitInfo;
+	titleInitInfo.text = "Spellbook";
+	titleInitInfo.fontName = ArenaFontName::A;
+	titleInitInfo.alignment = TextAlignment::MiddleCenter;
+	titleInitInfo.defaultColor = Color(90, 24, 8);
+	uiManager.createTextBox(titleElementInitInfo, titleInitInfo, state.dropItemModalContextInstID, renderer);
+
+	const FontLibrary &fontLibrary = FontLibrary::getInstance();
+	int fontDefIndex;
+	if (!fontLibrary.tryGetDefinitionIndex(ArenaFontName::Teeny, &fontDefIndex))
+	{
+		DebugLogError("Couldn't get spellbook font.");
+		return;
+	}
+
+	constexpr int maxDisplayedItemCount = 8;
+	std::string dummyText;
+	for (int i = 0; i < maxDisplayedItemCount; i++)
+	{
+		if (i > 0)
+		{
+			dummyText += '\n';
+		}
+
+		dummyText += std::string(28, TextRenderUtils::LARGEST_CHAR);
+	}
+
+	const FontDefinition &fontDef = fontLibrary.getDefinition(fontDefIndex);
+	const TextRenderTextureGenInfo textureGenInfo = TextRenderUtils::makeTextureGenInfo(dummyText, fontDef);
+
+	UiListBoxInitInfo listBoxInitInfo;
+	listBoxInitInfo.textureWidth = textureGenInfo.width;
+	listBoxInitInfo.textureHeight = textureGenInfo.height;
+	listBoxInitInfo.fontName = ArenaFontName::Teeny;
+	listBoxInitInfo.defaultTextColor = Color(48, 16, 4);
+	listBoxInitInfo.highlightedTextColor = Color(120, 28, 8);
+	listBoxInitInfo.isHighlightEnabled = false;
+
+	UiElementInitInfo listBoxElementInitInfo;
+	listBoxElementInitInfo.name = "CharacterEquipmentSpellbookListBox";
+	listBoxElementInitInfo.position = Int2(panelX + 16, panelY + 24);
+	listBoxElementInitInfo.drawOrder = 1;
+	const UiElementInstanceID listBoxElementInstID = uiManager.createListBox(listBoxElementInitInfo, listBoxInitInfo, state.dropItemModalContextInstID, renderer);
+
+	for (const KnownSpell &knownSpell : knownSpells)
+	{
+		const int spellIndex = knownSpell.index;
+		const std::string spellName = knownSpell.name;
+		UiListBoxItem listBoxItem;
+		listBoxItem.init(spellName, std::nullopt, [spellIndex](MouseButtonType)
+		{
+			CharacterEquipmentUiState &state = CharacterEquipmentUI::state;
+			Game &game = *state.game;
+			game.uiManager.disableTopMostContext();
+			SpellmakerUi::openSpellPage(game, spellIndex);
+		});
+		uiManager.insertBackListBoxItem(listBoxElementInstID, std::move(listBoxItem));
+	}
+
+	UiManager *const ui = &uiManager;
+	auto makeScrollButton = [&uiManager, &renderer, ui, listBoxElementInstID](const char *name, const char *label, Int2 position, bool scrollUp)
+	{
+		UiElementInitInfo textElementInitInfo;
+		textElementInitInfo.name = name;
+		textElementInitInfo.position = position;
+		textElementInitInfo.drawOrder = 2;
+
+		UiTextBoxInitInfo textInitInfo;
+		textInitInfo.text = label;
+		textInitInfo.fontName = ArenaFontName::Teeny;
+		textInitInfo.defaultColor = Color(90, 24, 8);
+		textInitInfo.alignment = TextAlignment::TopLeft;
+		const UiElementInstanceID textElementInstID = uiManager.createTextBox(textElementInitInfo, textInitInfo, CharacterEquipmentUI::state.dropItemModalContextInstID, renderer);
+
+		UiElementInitInfo buttonElementInitInfo;
+		buttonElementInitInfo.name = std::string(name) + "Button";
+		buttonElementInitInfo.position = position;
+		buttonElementInitInfo.sizeType = UiTransformSizeType::Manual;
+		buttonElementInitInfo.size = Int2(36, 12);
+
+		UiButtonInitInfo buttonInitInfo;
+		buttonInitInfo.callback = [ui, listBoxElementInstID, scrollUp](MouseButtonType)
+		{
+			if (scrollUp)
+			{
+				ui->scrollListBoxUp(listBoxElementInstID);
+			}
+			else
+			{
+				ui->scrollListBoxDown(listBoxElementInstID);
+			}
+		};
+		uiManager.createButton(buttonElementInitInfo, buttonInitInfo, CharacterEquipmentUI::state.dropItemModalContextInstID);
+		(void)textElementInstID;
+	};
+
+	makeScrollButton("CharacterEquipmentSpellbookUp", "Up", Int2(panelX + 18, panelY + panelHeight - 16), true);
+	makeScrollButton("CharacterEquipmentSpellbookDown", "Down", Int2(panelX + panelWidth - 52, panelY + panelHeight - 16), false);
+
+	UiElementInitInfo backButtonElementInitInfo;
+	backButtonElementInitInfo.name = "CharacterEquipmentSpellbookBackButton";
+	backButtonElementInitInfo.sizeType = UiTransformSizeType::Manual;
+	backButtonElementInitInfo.size = Int2(ArenaRenderUtils::SCREEN_WIDTH, ArenaRenderUtils::SCREEN_HEIGHT);
+
+	UiButtonInitInfo backButtonInitInfo;
+	backButtonInitInfo.mouseButtonFlags = MouseButtonTypeFlags(MouseButtonType::Right);
+	backButtonInitInfo.callback = [](MouseButtonType)
+	{
+		CharacterEquipmentUI::state.game->uiManager.disableTopMostContext();
+	};
+	uiManager.createButton(backButtonElementInitInfo, backButtonInitInfo, state.dropItemModalContextInstID);
+
+	uiManager.addInputActionListener(InputActionName::Back, [](const InputActionCallbackValues &values)
+	{
+		if (values.performed)
+		{
+			values.game.uiManager.disableTopMostContext();
+		}
+	}, ContextName_DropItemModal, inputManager);
+
+	uiManager.addMouseScrollChangedListener([ui, listBoxElementInstID](Game&, MouseWheelScrollType type, Int2)
+	{
+		if (type == MouseWheelScrollType::Down)
+		{
+			ui->scrollListBoxDown(listBoxElementInstID);
+		}
+		else if (type == MouseWheelScrollType::Up)
+		{
+			ui->scrollListBoxUp(listBoxElementInstID);
+		}
+	}, ContextName_DropItemModal, inputManager);
+
+	uiManager.setContextEnabled(state.dropItemModalContextInstID, true);
+}
+
+void CharacterEquipmentUI::onSpellbookButtonSelected(MouseButtonType mouseButtonType)
+{
+	CharacterEquipmentUI::showSpellbook();
+	(void)mouseButtonType;
 }
 
 void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
@@ -680,7 +1166,7 @@ void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
 	const UiElementInstanceID listBoxElementInstID = uiManager.getElementByName(ElementName_InventoryListBox);
 	const int listBoxHighlightedItemIndex = uiManager.getListBoxHighlightedItemIndex(listBoxElementInstID);
 
-	int highlightedSlotIndex = 0;
+	int highlightedSlotIndex = -1;
 	int validSlotCount = 0;
 	for (int i = 0; i < playerInventory.getTotalSlotCount(); i++)
 	{
@@ -696,16 +1182,21 @@ void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
 		}
 	}
 
+	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
+	if (highlightedSlotIndex < 0)
+	{
+		CharacterEquipmentUI::showItemDetail(exeData.equipment.dropItemNotDroppable.c_str(), CharacterEquipmentUiView::ItemDetailErrorTextColor);
+		return;
+	}
+
 	ItemInstance &highlightedItemInst = playerInventory.getSlot(highlightedSlotIndex);
 	DebugAssert(highlightedItemInst.isValid());
 	const bool isHighlightedItemEquipped = highlightedItemInst.isEquipped;
 	const ItemDefinitionID highlightedItemDefID = highlightedItemInst.defID;
 	const ItemDefinition &highlightedItemDef = ItemLibrary::getInstance().getDefinition(highlightedItemDefID);
 	const ItemType highlightedItemType = highlightedItemDef.type;
-
-	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 	
-	const bool canItemTypeBeDropped = highlightedItemType != ItemType::Misc;
+	const bool canItemTypeBeDropped = (highlightedItemType != ItemType::Misc) && !highlightedItemDef.isArtifact;
 	if (!canItemTypeBeDropped)
 	{
 		CharacterEquipmentUI::showItemDetail(exeData.equipment.dropItemNotDroppable.c_str(), CharacterEquipmentUiView::ItemDetailErrorTextColor);
@@ -726,6 +1217,10 @@ void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
 		}
 		else
 		{
+			if (highlightedItemInst.isEquipped)
+			{
+				player.setGearEnchantmentEquipped(highlightedItemInst, highlightedItemDef, false);
+			}
 			highlightedItemInst.clear();
 			uiManager.eraseListBoxItem(listBoxElementInstID, listBoxHighlightedItemIndex);
 
@@ -798,7 +1293,12 @@ void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
 		return;
 	}
 
-	auto dropItemIntoContainerCallback = [&game, ceilingScale, highlightedItemDefID, playerWorldVoxelXZ, &entityChunkManager, occupyingEntityInstID,
+	ItemInstance droppedItemInst = highlightedItemInst;
+	droppedItemInst.stackAmount = 1;
+	droppedItemInst.isEquipped = false;
+	droppedItemInst.enchantmentBonusApplied = 0;
+
+	auto dropItemIntoContainerCallback = [&game, ceilingScale, droppedItemInst, playerWorldVoxelXZ, &entityChunkManager, occupyingEntityInstID,
 		&occupiedVoxels, occupiedVoxelIter, removeItemFromInventoryCallback]()
 	{
 		EntityInstanceID containerEntityInstID = occupyingEntityInstID;
@@ -837,7 +1337,7 @@ void CharacterEquipmentUI::onDropButtonSelected(MouseButtonType mouseButtonType)
 
 		const EntityInstance &containerEntityInst = entityChunkManager.entities.get(containerEntityInstID);
 		ItemInventory &containerInventory = entityChunkManager.itemInventories.get(containerEntityInst.itemInventoryInstID);
-		containerInventory.insert(highlightedItemDefID);
+		containerInventory.insertCopy(droppedItemInst);
 		removeItemFromInventoryCallback();
 	};
 

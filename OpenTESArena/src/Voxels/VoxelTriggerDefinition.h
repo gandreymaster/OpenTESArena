@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "VoxelUtils.h"
 
@@ -30,6 +31,22 @@ struct VoxelTriggerKeyDefinition
 	void init(int keyID);
 };
 
+struct VoxelTriggerRiddleDefinition
+{
+	std::vector<std::string> answers;
+	std::string riddle;
+	std::string correct;
+	std::string wrong;
+	int rightLockLevel;
+	int wrongLockLevel;
+
+	VoxelTriggerRiddleDefinition();
+
+	void init(const std::vector<std::string> &answers, const std::string &riddle,
+		const std::string &correct, const std::string &wrong,
+		int rightLockLevel, int wrongLockLevel);
+};
+
 // @todo: use all these separately actually and just keep XYZ in each of them since keys aren't a physics zone like the other two
 
 // Can have a sound and/or text definition.
@@ -41,7 +58,7 @@ struct VoxelTriggerDefinition
 	VoxelTriggerSoundDefinition sound;
 	VoxelTriggerLoreTextDefinition loreText;
 	VoxelTriggerKeyDefinition key;
-	// @todo riddle def
+	VoxelTriggerRiddleDefinition riddle;
 
 	VoxelTriggerDefinition();
 
@@ -50,6 +67,6 @@ struct VoxelTriggerDefinition
 	bool hasSoundDef() const;
 	bool hasLoreTextDef() const;
 	bool hasKeyDef() const;
-	// @todo hasRiddleDef()
+	bool hasRiddleDef() const;
 	bool hasValidDefForPhysics() const;
 };

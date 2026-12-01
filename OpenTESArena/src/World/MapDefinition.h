@@ -35,6 +35,8 @@ struct MapDefinitionInterior
 	std::string displayName;
 
 	std::optional<uint16_t> doorVoxelOffset;
+	bool isFinalDungeon;
+	MapGenerationInteriorInfo savedGenInfo;
 
 	MapDefinitionInterior();
 

@@ -4,9 +4,12 @@
 
 #include "../Assets/ArenaTypes.h"
 
+struct Player;
+class ItemInventory;
 class Random;
 
 struct ExeData;
+struct ItemDefinition;
 
 namespace ArenaItemUtils
 {
@@ -36,6 +39,13 @@ namespace ArenaItemUtils
 	bool isRangedWeapon(ArenaWeaponTypeID weaponID);
 
 	int getArmorClassMagicItemBasePrice(int materialID, const ExeData &exeData);
+	// 1194:EEE2. Plate 45, chain 30, leather 15. Magic plate adds the material bonus. Shields use their own four ratings.
+	int getArmorRating(const ItemDefinition &itemDef, const ExeData &exeData);
+	// 1194:7B1C. The piece on this body part, a shield that covers it, and worn material trinkets.
+	int getLocationArmorRating(const ItemInventory &inventory, int location, const ExeData &exeData);
+	int getLocationArmorRating(const Player &player, int location, const ExeData &exeData);
+	// 1194:7719. 10 - (agility + that rating) / 5, the number drawn by each body part.
+	int getLocationArmorClass(const Player &player, int location, const ExeData &exeData);
 	int getAttributeEnhancementMagicItemBasePrice(int baseItemID, int attributeID, const ExeData &exeData);
 
 	ArenaArmorMaterialType getRandomArmorMaterialType(Random &random);

@@ -42,6 +42,9 @@ private:
 	// @todo: interior gen info ID for when player creates a wall on water.
 
 	double ceilingScale; // Vertical size of walls; 1.0 by default.
+
+	// The rescue quest's person (C93F/C940, the INF's *ITEM 11 and 12), not placed by the map. -1 when the INF has none.
+	LevelVoxelEntityDefID questPersonDefIDs[2];
 public:
 	LevelInfoDefinition();
 
@@ -71,6 +74,8 @@ public:
 	const VoxelDoorDefinition &getDoorDef(LevelVoxelDoorDefID id) const;
 	const VoxelChasmDefinition &getChasmDef(LevelVoxelChasmDefID id) const;
 	double getCeilingScale() const;
+	LevelVoxelEntityDefID getQuestPersonDefID(int sex) const;
+	void setQuestPersonDefID(int sex, LevelVoxelEntityDefID id);
 
 	LevelVoxelShapeDefID addVoxelShapeDef(VoxelShapeDefinition &&def);
 	LevelVoxelTextureDefID addVoxelTextureDef(VoxelTextureDefinition &&def);

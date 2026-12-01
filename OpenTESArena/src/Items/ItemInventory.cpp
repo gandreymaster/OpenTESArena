@@ -180,7 +180,7 @@ bool ItemInventory::findLastSlot(ItemDefinitionID defID, int *outIndex) const
 	return false;
 }
 
-void ItemInventory::insert(ItemDefinitionID defID, int stackAmount)
+int ItemInventory::insert(ItemDefinitionID defID, int stackAmount, bool identified)
 {
 	DebugAssert(defID >= 0);
 	DebugAssert(stackAmount >= 1);
@@ -191,10 +191,15 @@ void ItemInventory::insert(ItemDefinitionID defID, int stackAmount)
 	int totalStackAmount = stackAmount;
 	if (itemDef.isStackable)
 	{
-		if (this->findFirstSlot(defID, &insertIndex))
+		for (int i = 0; i < this->getTotalSlotCount(); i++)
 		{
-			ItemInstance &existingItemInst = this->getSlot(insertIndex);
-			totalStackAmount += existingItemInst.stackAmount;
+			ItemInstance &existingItemInst = this->getSlot(i);
+			if (existingItemInst.isValid() && (existingItemInst.defID == defID) && (existingItemInst.identified == identified))
+			{
+				insertIndex = i;
+				totalStackAmount += existingItemInst.stackAmount;
+				break;
+			}
 		}
 	}
 
@@ -210,6 +215,25 @@ void ItemInventory::insert(ItemDefinitionID defID, int stackAmount)
 	ItemInstance &itemInst = this->getSlot(insertIndex);
 	itemInst.init(defID);
 	itemInst.stackAmount = totalStackAmount;
+	itemInst.identified = identified;
+	if ((itemDef.type == ItemType::Trinket) && (itemDef.trinket.charges > 0))
+	{
+		itemInst.charges = itemDef.trinket.charges;
+	}
+	return insertIndex;
+}
+
+int ItemInventory::insertCopy(const ItemInstance &item)
+{
+	int slotIndex;
+	if (!this->findFirstEmptySlot(&slotIndex))
+	{
+		slotIndex = static_cast<int>(this->items.size());
+		this->items.emplace_back(ItemInstance());
+	}
+
+	this->getSlot(slotIndex) = item;
+	return slotIndex;
 }
 
 void ItemInventory::compact()
@@ -226,6 +250,11 @@ void ItemInventory::compact()
 				destinationItemInst.defID = itemInst.defID;
 				destinationItemInst.stackAmount = itemInst.stackAmount;
 				destinationItemInst.isEquipped = itemInst.isEquipped;
+				destinationItemInst.identified = itemInst.identified;
+				destinationItemInst.condition = itemInst.condition;
+				destinationItemInst.maxCondition = itemInst.maxCondition;
+				destinationItemInst.enchantmentBonusApplied = itemInst.enchantmentBonusApplied;
+				destinationItemInst.charges = itemInst.charges;
 				itemInst.clear();
 			}
 		}

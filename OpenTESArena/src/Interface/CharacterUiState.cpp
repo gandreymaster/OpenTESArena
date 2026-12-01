@@ -73,12 +73,13 @@ void CharacterUI::create(Game &game)
 
 	const Player &player = game.player;
 	Span<const PrimaryAttribute> playerAttributesView = player.primaryAttributes.getView();
-	for (const PrimaryAttribute &attribute : playerAttributesView)
+	for (int attributeIndex = 0; attributeIndex < playerAttributesView.getCount(); attributeIndex++)
 	{
+		const PrimaryAttribute &attribute = playerAttributesView[attributeIndex];
 		const std::string attributeElementName = GetPrimaryAttributeTextBoxElementName(attribute.name);
 		const UiElementInstanceID attributeTextBoxElementInstID = uiManager.getElementByName(attributeElementName.c_str());
 
-		const std::string attributeValueText = std::to_string(attribute.maxValue);
+		const std::string attributeValueText = std::to_string(player.getAttributeCurrent(attributeIndex));
 		uiManager.setTextBoxText(attributeTextBoxElementInstID, attributeValueText.c_str());
 	}
 

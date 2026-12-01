@@ -40,7 +40,7 @@ namespace ArenaWeaponUtils
 		6  // Long bow
 	};
 
-	constexpr double FRAMES_PER_SECOND = 16.0;
+	constexpr double FRAMES_PER_SECOND = 10.0;
 	constexpr double DEFAULT_TIME_SCALE = 1.0;
 
 	const ArenaWeaponAnimationStateInfo FistsAnimationStateInfos[] =

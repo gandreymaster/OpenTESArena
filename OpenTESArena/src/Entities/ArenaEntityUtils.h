@@ -19,6 +19,10 @@ enum class ArenaEnvironmentType;
 enum class ArenaInteriorType;
 
 struct ExeData;
+class MapDefinition;
+struct Player;
+struct ProvinceDefinition;
+class TextureManager;
 
 using ItemMaterialDefinitionID = int;
 
@@ -67,6 +71,13 @@ namespace ArenaEntityUtils
 	bool getCreatureHasMagicItem(int creatureLevel, uint32_t creatureLootChance, ArenaRandom &random);
 	bool getCreatureHasNonMagicWeaponOrArmor(uint32_t creatureLootChance, ArenaRandom &random);
 	bool getCreatureHasMagicWeaponOrArmor(int creatureLevel, uint32_t creatureLootChance, ArenaRandom &random);
+	// 24FA:0150. One magic weapon or plate piece at item level 16. The creature's class is 0.
+	// Returns -1 when all 20 tries are unusable. outCondition is the item health from 1194:F312.
+	int rollCreatureMagicEquipment(const ExeData &exeData, ArenaRandom &random, int *outCondition);
+
+	// 1194:9358. A new city: clear quests that are not under way or failed, then roll errands
+	// or note a province quest. The game RNG is not used. Same city does not roll again.
+	void refreshCityQuests(Player &player, const MapDefinition &cityMap, int provinceDefID, int locationIndex, int originalProvinceIndex, int playerLevel, uint32_t minutes, const ProvinceDefinition &province, TextureManager &textureManager, int month, Span<const ArenaWeatherType> weathers);
 
 	void getCreatureMagicItem(int creatureLevel, const ExeData &exeData, ArenaRandom &random, int *outItemID, bool *outIsPotion,
 		ItemMaterialDefinitionID *outMaterialID, PrimaryAttributeID *outAttributeID, SpellID *outSpellID);
@@ -111,6 +122,7 @@ namespace ArenaEntityUtils
 	std::string getArmorNameFromItemID(int itemID, const ExeData &exeData);
 	std::string getWeaponNameFromItemID(int itemID, const ExeData &exeData);
 
+	// 0000:3F50. playerLevel is the original's 0-based level byte.
 	bool doGuardsAppearForViolence(int playerLevel, ArenaRandom &random);
 	bool doGuardsAppearForTheft(int chance, ArenaRandom &random);
 	int getGuardType(const ExeData &exeData, ArenaRandom &random);
@@ -124,6 +136,7 @@ namespace ArenaEntityUtils
 	bool isEnemyEncounterAllowedOnHourChanged(ArenaEnvironmentType environmentType, bool isPlayerCamping, bool isPlayerOnRaisedPlatform);
 	void getEncounterParameters(ArenaEnvironmentType currentEnvironmentType, ArenaBuildingType currentBuildingType, bool playerTrespassing, bool isResting, int terrainType, int gameHour, int dayOfYear, const ExeData &exeData, int *outEncounterChance, int *outEncounterTableIndex);
 	int rollWeightedEncounterLevel(int encounterLevel, ArenaRandom &random);
+	// 1194:8A47. Both levels are the original's 0-based level bytes (Player::level - 1).
 	ArenaEnemyEncounter chooseEncounterEnemy(int encounterTableIndex, int encounterLevel, int playerLevel, bool mainQuestEncounter, ArenaRandom &random, const ExeData &exeData);
 
 	ArenaEntitySpawnPoint findRandomSpawnLocationAroundPlayer(int16_t playerX, int16_t playerZ, /*const uint16_t *map1, const uint16_t *floorMap, uint16_t invalidFloorThreshold, const std::array<uint16_t, 23> &occupiedTiles, uint16_t playerTileIndex,*/ ArenaRandom &random);
@@ -133,6 +146,6 @@ namespace ArenaEntityUtils
 	int snapToTileCenter(int16_t coord);
 	uint16_t makeTileIndex(int16_t x, int16_t z);
 
-	void paralysisOrDiseaseOnHit(int creatureIndex, int playerRace, int playerClass, bool isPlayerPoisonResistEffectActive, int playerPoisonSavingThrow, ArenaRandom &random, const ExeData &exeData, int *outAppliedDiseaseID, double *outAppliedDiseaseSeconds, double *outAppliedParalysisSeconds);
+	void paralysisOrDiseaseOnHit(int creatureIndex, int playerRace, int playerClass, bool isPlayerPoisonResistEffectActive, bool isHitLocationArmored, int playerPoisonSavingThrow, ArenaRandom &random, const ExeData &exeData, int *outAppliedDiseaseID, double *outAppliedDiseaseSeconds, double *outAppliedParalysisSeconds);
 	void causeDisease(int diseaseID, ArenaRandom &random, const ExeData &exeData, double *outAppliedDiseaseSeconds);
 }

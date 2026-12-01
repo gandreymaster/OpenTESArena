@@ -34,6 +34,7 @@ struct TextCinematicUiState
 	Buffer<UiTextureID> animTextureIDs; // One per animation frame.
 	std::vector<std::string> textPages; // One string per page of text.
 	TextCinematicSpeechState speechState;
+	bool speechActive;
 	double secondsPerImage, currentImageSeconds;
 	int animImageIndex, textIndex, textCinematicDefIndex;
 	TextCinematicFinishedCallback callback;

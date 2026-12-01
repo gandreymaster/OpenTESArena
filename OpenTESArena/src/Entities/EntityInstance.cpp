@@ -84,4 +84,6 @@ void EntityInstance::clear()
 	this->transformHeapIndex = -1;
 	this->transformIndex = -1;
 	this->isQueuedForDestroy = false;
+	this->hasLevelPlacementVoxel = false;
+	this->levelPlacementVoxelXZ = WorldInt2(0, 0);
 }

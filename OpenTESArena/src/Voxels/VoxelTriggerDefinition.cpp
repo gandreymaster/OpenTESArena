@@ -30,6 +30,24 @@ void VoxelTriggerKeyDefinition::init(int keyID)
 	this->keyID = keyID;
 }
 
+VoxelTriggerRiddleDefinition::VoxelTriggerRiddleDefinition()
+{
+	this->rightLockLevel = -1;
+	this->wrongLockLevel = -1;
+}
+
+void VoxelTriggerRiddleDefinition::init(const std::vector<std::string> &answers, const std::string &riddle,
+	const std::string &correct, const std::string &wrong,
+	int rightLockLevel, int wrongLockLevel)
+{
+	this->answers = answers;
+	this->riddle = riddle;
+	this->correct = correct;
+	this->wrong = wrong;
+	this->rightLockLevel = rightLockLevel;
+	this->wrongLockLevel = wrongLockLevel;
+}
+
 VoxelTriggerDefinition::VoxelTriggerDefinition()
 {
 	this->x = 0;
@@ -59,7 +77,12 @@ bool VoxelTriggerDefinition::hasKeyDef() const
 	return this->key.keyID >= 0;
 }
 
+bool VoxelTriggerDefinition::hasRiddleDef() const
+{
+	return !this->riddle.riddle.empty();
+}
+
 bool VoxelTriggerDefinition::hasValidDefForPhysics() const
 {
-	return this->hasSoundDef() || this->hasLoreTextDef();
+	return this->hasSoundDef() || this->hasLoreTextDef() || this->hasRiddleDef();
 }

@@ -29,6 +29,7 @@ TextCinematicUiState::TextCinematicUiState()
 {
 	this->game = nullptr;
 	this->contextInstID = -1;
+	this->speechActive = false;
 	this->secondsPerImage = 0.0;
 	this->currentImageSeconds = 0.0;
 	this->animImageIndex = -1;
@@ -52,7 +53,8 @@ void TextCinematicUiState::init(Game &game)
 	const std::string subtitleText = TextCinematicUiModel::getSubtitleText(game, textCinematicDef);
 	this->textPages = TextCinematicUiModel::getSubtitleTextPages(subtitleText);
 
-	if (TextCinematicUiModel::shouldPlaySpeech(game))
+	this->speechActive = TextCinematicUiModel::shouldPlaySpeech(game);
+	if (this->speechActive)
 	{
 		this->speechState.init(textCinematicDef.templateDatKey);
 	}
@@ -164,7 +166,7 @@ void TextCinematicUI::update(double dt)
 		uiManager.setImageTexture(imageElementInstID, currentTextureID);
 	}
 
-	if (TextCinematicUiModel::shouldPlaySpeech(game))
+	if (state.speechActive)
 	{
 		// Update speech state, optionally ending the cinematic if done with last speech.
 		AudioManager &audioManager = game.audioManager;
@@ -173,8 +175,20 @@ void TextCinematicUI::update(double dt)
 		if (!playedFirstVoice)
 		{
 			const std::string voiceFilename = state.speechState.getVoiceFilename(state.speechState.getNextVoiceIndex());
-			audioManager.playSoundOneShot(voiceFilename);
-			state.speechState.incrementVoiceIndex();
+			if (audioManager.soundExists(voiceFilename))
+			{
+				audioManager.playSoundOneShot(voiceFilename);
+			}
+
+			if (audioManager.anyPlayingSounds(voiceFilename))
+			{
+				state.speechState.incrementVoiceIndex();
+			}
+			else
+			{
+				// Audio device unavailable or first voice missing; fall back to click-to-advance subtitles.
+				state.speechActive = false;
+			}
 		}
 		else
 		{
@@ -190,18 +204,27 @@ void TextCinematicUI::update(double dt)
 				if (audioManager.soundExists(nextVoiceFilename))
 				{
 					audioManager.playSoundOneShot(nextVoiceFilename);
-					state.speechState.incrementVoiceIndex();
-
-					if (TextCinematicSpeechState::isBeginningOfNewPage(nextVoiceIndex))
+					if (audioManager.anyPlayingSounds(nextVoiceFilename))
 					{
-						state.textIndex++;
-						TextCinematicUI::updateSubtitles();
+						state.speechState.incrementVoiceIndex();
+
+						if (TextCinematicSpeechState::isBeginningOfNewPage(nextVoiceIndex))
+						{
+							state.textIndex++;
+							TextCinematicUI::updateSubtitles();
+						}
+					}
+					else
+					{
+						state.speechActive = false;
 					}
 				}
 				else
 				{
 					// No remaining voices to play.
-					state.callback();
+					TextCinematicFinishedCallback callback = std::move(state.callback);
+					state.callback = []() { };
+					callback();
 				}
 			}
 		}
@@ -227,17 +250,18 @@ void TextCinematicUI::updateSubtitles()
 void TextCinematicUI::onSkipButtonSelected(MouseButtonType mouseButtonType)
 {
 	TextCinematicUiState &state = TextCinematicUI::state;
-	Game &game = *state.game;
 
-	if (!TextCinematicUiModel::shouldPlaySpeech(game))
+	if (!state.speechActive)
 	{
 		state.textIndex++;
 
 		const int textBoxCount = static_cast<int>(state.textPages.size());
 		if (state.textIndex >= textBoxCount)
 		{
-			state.textIndex = textBoxCount - 1;
-			state.callback();
+			state.textIndex = std::max(textBoxCount - 1, 0);
+			TextCinematicFinishedCallback callback = std::move(state.callback);
+			state.callback = []() { };
+			callback();
 		}
 
 		TextCinematicUI::updateSubtitles();
@@ -249,6 +273,8 @@ void TextCinematicUI::onSkipInputAction(const InputActionCallbackValues &values)
 	if (values.performed)
 	{
 		TextCinematicUiState &state = TextCinematicUI::state;
-		state.callback();
+		TextCinematicFinishedCallback callback = std::move(state.callback);
+		state.callback = []() { };
+		callback();
 	}
 }

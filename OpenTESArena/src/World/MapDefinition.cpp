@@ -27,17 +27,21 @@
 MapDefinitionInterior::MapDefinitionInterior()
 {
 	this->interiorType = static_cast<ArenaInteriorType>(-1);
+	this->isFinalDungeon = false;
 }
 
 void MapDefinitionInterior::init(ArenaInteriorType interiorType, const std::string &displayName)
 {
 	this->interiorType = interiorType;
 	this->displayName = displayName;
+	this->isFinalDungeon = false;
 }
 
 void MapDefinitionInterior::clear()
 {
 	this->interiorType = static_cast<ArenaInteriorType>(-1);
+	this->isFinalDungeon = false;
+	this->savedGenInfo = MapGenerationInteriorInfo();
 }
 
 MapDefinitionWild::MapDefinitionWild()
@@ -152,6 +156,8 @@ bool MapDefinition::initInteriorLevels(const MIFFile &mif, ArenaInteriorType int
 			entityDefLibrary, binaryAssetLibrary, textureManager, levelDefView, &levelInfoDef);
 		MapGeneration::readMifLocks(mifLevelView, inf, levelDefView, &levelInfoDef);
 		MapGeneration::readMifTriggers(mifLevelView, inf, levelDefView, &levelInfoDef);
+		MapGeneration::readMifTargets(mifLevelView, levelDefView);
+		MapGeneration::readQuestPersonDefs(inf, interiorType, charClassLibrary, entityDefLibrary, binaryAssetLibrary, textureManager, &levelInfoDef);
 
 		// Generate interior sky.
 		SkyGenerationInteriorInfo interiorSkyGenInfo;
@@ -245,6 +251,7 @@ bool MapDefinition::initDungeonLevels(const MIFFile &mif, WEInt widthChunks, SNI
 	MapGeneration::generateMifDungeon(mif, levelCount, widthChunks, depthChunks, inf, random,
 		this->subDefinition.type, interiorType, rulerIsMale, isArtifactDungeon, charClassLibrary,
 		entityDefLibrary, binaryAssetLibrary, textureManager, levelDefView, &levelInfoDef, outStartPoint);
+	MapGeneration::readQuestPersonDefs(inf, interiorType, charClassLibrary, entityDefLibrary, binaryAssetLibrary, textureManager, &levelInfoDef);
 
 	// Generate sky for each dungeon level.
 	for (int i = 0; i < levelCount; i++)
@@ -447,6 +454,8 @@ bool MapDefinition::initInterior(const MapGenerationInteriorInfo &generationInfo
 		this->initStartPoints(mif);
 		this->startLevelIndex = mif.getStartingLevelIndex();
 		this->subDefinition.interior.doorVoxelOffset = generationInfo.prefab.doorVoxelOffset;
+		const ExeData &exeData = binaryAssetLibrary.getExeData();
+		this->subDefinition.interior.isFinalDungeon = String::caseInsensitiveEquals(prefabGenInfo.mifName, exeData.locations.finalDungeonMifName);
 	}
 	else if (interiorType == MapGenerationInteriorType::Dungeon)
 	{
@@ -478,7 +487,8 @@ bool MapDefinition::initInterior(const MapGenerationInteriorInfo &generationInfo
 	{
 		DebugNotImplementedMsg(std::to_string(static_cast<int>(interiorType)));
 	}
-	
+
+	this->subDefinition.interior.savedGenInfo = generationInfo;
 	return true;
 }
 

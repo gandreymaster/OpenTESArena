@@ -224,6 +224,16 @@ namespace
 				InputStateType::BeginPerform,
 				SDLK_c));
 			defs.emplace_back(makeKeyDef(
+				InputActionName::NextSpell,
+				InputStateType::BeginPerform,
+				SDLK_c,
+				SDL_Keymod::KMOD_LSHIFT));
+			defs.emplace_back(makeKeyDef(
+				InputActionName::NextSpell,
+				InputStateType::BeginPerform,
+				SDLK_c,
+				SDL_Keymod::KMOD_RSHIFT));
+			defs.emplace_back(makeKeyDef(
 				InputActionName::CharacterSheet,
 				InputStateType::BeginPerform,
 				SDLK_TAB)); // @todo: and F1
@@ -259,6 +269,16 @@ namespace
 				InputActionName::UseItem,
 				InputStateType::BeginPerform,
 				SDLK_u));
+			defs.emplace_back(makeKeyDef(
+				InputActionName::NextPotion,
+				InputStateType::BeginPerform,
+				SDLK_u,
+				SDL_Keymod::KMOD_LSHIFT));
+			defs.emplace_back(makeKeyDef(
+				InputActionName::NextPotion,
+				InputStateType::BeginPerform,
+				SDLK_u,
+				SDL_Keymod::KMOD_RSHIFT));
 			defs.emplace_back(makeKeyDef(
 				InputActionName::WorldMap,
 				InputStateType::BeginPerform,

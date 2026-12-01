@@ -1,4 +1,4 @@
 #pragma once
 
-// @todo expand this to a spell definition + library. currently it's just for mapping directly from original spells.
+// Index into SPELLSG.65 / a trinket's spell byte. Effect rules live in SpellCast.
 using SpellID = int;

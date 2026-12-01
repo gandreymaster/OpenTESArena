@@ -64,6 +64,10 @@ struct ArmorItemDefinition
 	int armorClass;
 	int basePrice;
 	ItemMaterialDefinitionID plateMaterialDefID;
+	// The original condition word (high byte × 100, or 50/25 for 0x80/0x40). Same table OpenTESArena reads as a weight.
+	uint16_t conditionCode;
+	int enchantAttribute;
+	int enchantSpell;
 
 	void initLeather(const char *name, ArenaArmorTypeID typeID, double weight, int armorClass, int basePrice);
 	void initChain(const char *name, ArenaArmorTypeID typeID, double weight, int armorClass, int basePrice);
@@ -76,9 +80,9 @@ struct ConsumableItemDefinition
 	ArenaConsumableTypeID typeID;
 	int basePrice;
 	char unidentifiedName[64];
-	// @todo: effect def ID?
+	int spellID; // 0xFF: heal 25. Otherwise a standard spell cast on the drinker.
 
-	void init(const char *name, ArenaConsumableTypeID typeID, int basePrice, const char *unidentifiedName);
+	void init(const char *name, ArenaConsumableTypeID typeID, int basePrice, const char *unidentifiedName, int spellID);
 };
 
 struct GoldItemDefinition
@@ -104,6 +108,10 @@ struct ShieldItemDefinition
 	double weight;
 	int armorClass;
 	int basePrice;
+	uint16_t conditionCode;
+	int enchantAttribute;
+	int enchantSpell;
+	int materialIndex; // -1 for a plain shield. Otherwise the metal used to recolor it.
 
 	void init(const char *name, ArenaArmorTypeID armorTypeID, double weight, int armorClass, int basePrice);
 };
@@ -115,6 +123,7 @@ struct TrinketItemDefinition
 	int basePrice;
 	char unidentifiedName[64]; // Crystal, mark, etc.
 	SpellID spellID;
+	int charges; // -1 for an ordinary trinket. A guild spell item starts with this many uses.
 
 	void init(const char *name, ArenaTrinketTypeID typeID, int basePrice, const char *unidentifiedName, SpellID spellID);
 };
@@ -131,6 +140,11 @@ struct WeaponItemDefinition
 	bool isRanged;
 	ItemMaterialDefinitionID materialDefID;
 	WeaponAnimationDefinitionID weaponAnimDefID;
+	uint16_t conditionCode;
+	// -1 when this is not an attribute enchantment. Otherwise 0..7, +10 while worn.
+	int enchantAttribute;
+	// -1 when this is not a spell enchantment. Otherwise a standard spell cast from the item.
+	int enchantSpell;
 
 	void initMelee(const char *name, ArenaWeaponTypeID typeID, double weight, int basePrice, int damageMin, int damageMax, int handCount, ItemMaterialDefinitionID materialDefID, WeaponAnimationDefinitionID weaponAnimDefID);
 	void initRanged(const char *name, ArenaWeaponTypeID typeID, double weight, int basePrice, int damageMin, int damageMax, ItemMaterialDefinitionID materialDefID, WeaponAnimationDefinitionID weaponAnimDefID);
@@ -191,6 +205,9 @@ struct ItemDefinition
 
 	std::string getDisplayNameWithQty(int stackAmount) const;
 	std::string getDisplayNameWithoutQty() const;
+
+	// Unidentified potions, trinkets and accessories keep their generic name.
+	std::string getShownName(bool identified, int stackAmount) const;
 	double getWeight() const;
 	int getGoldValue() const;
 };

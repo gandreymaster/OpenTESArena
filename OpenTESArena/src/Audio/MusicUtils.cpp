@@ -94,3 +94,17 @@ const MusicDefinition *MusicUtils::getMainQuestCinematicGoodMusicDefinition(Rand
 
 	return musicDef;
 }
+
+const MusicDefinition *MusicUtils::getMainQuestCinematicEndingMusicDefinition(Random &random)
+{
+	const MusicLibrary &musicLibrary = MusicLibrary::getInstance();
+	const MusicDefinition *musicDef = musicLibrary.getRandomMusicDefinitionIf(
+		MusicType::Cinematic, random, [](const MusicDefinition &def)
+	{
+		DebugAssert(def.type == MusicType::Cinematic);
+		const CinematicMusicDefinition &cinematicMusicDef = def.cinematic;
+		return cinematicMusicDef.type == CinematicMusicType::Ending;
+	});
+
+	return musicDef;
+}

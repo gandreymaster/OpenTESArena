@@ -460,6 +460,11 @@ void AutomapUI::onTextInput(const std::string_view text)
 {
 	AutomapUiState &state = AutomapUI::state;
 	Game &game = *state.game;
+	if (!game.inputManager.isInTextEntryMode() || (state.currentNoteElementInstID < 0))
+	{
+		return;
+	}
+
 	UiManager &uiManager = game.uiManager;
 
 	auto isCharAccepted = [](const char c)

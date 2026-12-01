@@ -82,6 +82,7 @@ Callback=GameWorldUI.onStatusButtonSelected
 Type=Button
 Position=88,175
 Size=29,22
+MouseButtons=Both
 Callback=GameWorldUI.onMagicButtonSelected
 
 [GameWorldLogbookButton]
@@ -94,6 +95,7 @@ Callback=GameWorldUI.onLogbookButtonSelected
 Type=Button
 Position=147,175
 Size=29,22
+MouseButtons=Both
 Callback=GameWorldUI.onUseItemButtonSelected
 
 [GameWorldCampButton]
@@ -239,6 +241,11 @@ Type=InputListener
 InputActionName=CastMagic
 Callback=GameWorldUI.onCastMagicInputAction
 
+[GameWorldNextSpellInputListener]
+Type=InputListener
+InputActionName=NextSpell
+Callback=GameWorldUI.onNextSpellInputAction
+
 [GameWorldLogbookInputListener]
 Type=InputListener
 InputActionName=Logbook
@@ -248,6 +255,11 @@ Callback=GameWorldUI.onLogbookInputAction
 Type=InputListener
 InputActionName=UseItem
 Callback=GameWorldUI.onUseItemInputAction
+
+[GameWorldNextPotionInputListener]
+Type=InputListener
+InputActionName=NextPotion
+Callback=GameWorldUI.onNextPotionInputAction
 
 [GameWorldCampInputListener]
 Type=InputListener

@@ -29,6 +29,8 @@ namespace InventoryUiView
 	constexpr Color ItemMagicColor(69, 186, 190);
 	constexpr Color ItemMagicEquippedColor(138, 255, 255);
 	constexpr Color ItemUnequippableColor(199, 32, 0);
+	// CHARSHT.COL index A0h. Quest lines under the items (1194:1EB8).
+	constexpr Color ItemQuestColor(198, 35, 1);
 
 	Color getItemDisplayColor(int inventorySlotIndex, const Player &player);
 }

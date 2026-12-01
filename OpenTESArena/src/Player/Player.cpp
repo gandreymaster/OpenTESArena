@@ -8,7 +8,9 @@
 
 #include "Player.h"
 #include "WeaponAnimationLibrary.h"
+#include "../Spells/SpellCast.h"
 #include "../Assets/ArenaSoundName.h"
+#include "../Assets/BinaryAssetLibrary.h"
 #include "../Audio/MusicLibrary.h"
 #include "../Audio/MusicUtils.h"
 #include "../Collision/CollisionChunk.h"
@@ -27,7 +29,9 @@
 #include "../Stats/CharacterClassDefinition.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../Stats/CharacterRaceDefinition.h"
+#include "../Math/Random.h"
 #include "../Stats/CharacterRaceLibrary.h"
+#include "../Time/ArenaClockUtils.h"
 #include "../Voxels/VoxelChunkManager.h"
 #include "../World/CardinalDirection.h"
 #include "../World/MapType.h"
@@ -44,16 +48,8 @@ namespace
 	bool TryCreatePhysicsCharacters(JPH::PhysicsSystem &physicsSystem, bool isGhostModeActive, JPH::Character **outCharacter,
 		JPH::CharacterVirtual **outCharacterVirtual, JPH::CharacterVsCharacterCollisionSimple *outCharVsCharCollision)
 	{
-		if (*outCharacter != nullptr)
-		{
-			const JPH::BodyID &existingBodyID = (*outCharacter)->GetBodyID();
-			if (!existingBodyID.IsInvalid())
-			{
-				JPH::BodyInterface &bodyInterface = physicsSystem.GetBodyInterface();
-				bodyInterface.RemoveBody(existingBodyID);
-				bodyInterface.DestroyBody(existingBodyID);
-			}
-		}
+		DebugAssert(*outCharacter == nullptr);
+		DebugAssert(*outCharacterVirtual == nullptr);
 
 		// Create same capsule for physical and virtual collider.
 		constexpr float playerColliderHeight = static_cast<float>(PlayerConstants::TOP_OF_HEAD_HEIGHT);
@@ -128,7 +124,7 @@ namespace
 	std::string GetFirstName(const std::string &fullName)
 	{
 		Buffer<std::string> nameTokens = String::split(fullName);
-		return nameTokens[0];
+		return (nameTokens.getCount() > 0) ? nameTokens[0] : fullName;
 	}
 
 	void InitWeaponAnimationInstance(WeaponAnimationInstance &animInst, WeaponAnimationDefinitionID weaponAnimDefID)
@@ -197,6 +193,43 @@ bool PlayerEffectsState::isDrunkToDeath() const
 	return this->drunkPercent >= 1.0;
 }
 
+bool PlayerEffectsState::isInvisible() const
+{
+	return this->invisibleSeconds > 0.0;
+}
+
+bool PlayerEffectsState::hasSanctuary() const
+{
+	return this->sanctuarySeconds > 0.0;
+}
+
+bool PlayerEffectsState::isSilenced() const
+{
+	return this->silenceSeconds > 0.0;
+}
+
+bool PlayerEffectsState::isLevitating() const
+{
+	return this->levitateSeconds > 0.0;
+}
+
+bool PlayerEffectsState::hasLightSpell() const
+{
+	return (this->lightSeconds > 0.0) && (this->lightStrength > 0);
+}
+
+double PlayerEffectsState::getLightRadiusScale() const
+{
+	if (!this->hasLightSpell())
+	{
+		return 1.0;
+	}
+
+	// 0000: frame light: (strength << 8) + 0x200, against the default 0x140.
+	const double radius = static_cast<double>((this->lightStrength << 8) + 0x200);
+	return std::max(radius / 320.0, 1.0);
+}
+
 void PlayerEffectsState::update(double dt)
 {
 	if (this->diseaseSecondsRemaining > 0.0)
@@ -206,6 +239,8 @@ void PlayerEffectsState::update(double dt)
 		if (this->diseaseSecondsRemaining == 0.0)
 		{
 			this->diseaseID = -1;
+			this->diseaseTickSeconds = 0.0;
+			std::fill(std::begin(this->diseaseAttributePenalty), std::end(this->diseaseAttributePenalty), 0);
 		}
 	}
 
@@ -216,16 +251,90 @@ void PlayerEffectsState::update(double dt)
 
 	if (this->drunkPercent > 0.0)
 	{
-		const double drunkPercentLossPerSecond = 0.0035; // Arbitrary
+		const double drunkPercentLossPerSecond = 0.0035;
 		this->drunkPercent = std::max(this->drunkPercent - (drunkPercentLossPerSecond * dt), 0.0);
+		if (this->drunkPercent == 0.0)
+		{
+			this->drinksConsumed = 0;
+		}
+	}
+
+	if (this->poisonSecondsRemaining > 0.0)
+	{
+		this->poisonSecondsRemaining = std::max(this->poisonSecondsRemaining - dt, 0.0);
+		if (this->poisonSecondsRemaining == 0.0)
+		{
+			this->poisonDamagePerSecond = 0;
+			this->poisonTickSeconds = 0.0;
+		}
+	}
+
+	if (this->curseSecondsRemaining > 0.0)
+	{
+		this->curseSecondsRemaining = std::max(this->curseSecondsRemaining - dt, 0.0);
+		if (this->curseSecondsRemaining == 0.0)
+		{
+			this->cursePenalty = 0;
+		}
+	}
+
+	for (int element = 0; element < static_cast<int>(std::size(this->resistSeconds)); element++)
+	{
+		if (this->resistSeconds[element] > 0.0)
+		{
+			this->resistSeconds[element] = std::max(this->resistSeconds[element] - dt, 0.0);
+			if (this->resistSeconds[element] == 0.0)
+			{
+				this->resistPercent[element] = 0;
+			}
+		}
+	}
+
+	auto decay = [dt](double *seconds)
+	{
+		if (*seconds > 0.0)
+		{
+			*seconds = std::max(*seconds - dt, 0.0);
+		}
+	};
+
+	decay(&this->invisibleSeconds);
+	decay(&this->invisibilityBreakSeconds);
+	decay(&this->sanctuarySeconds);
+	decay(&this->silenceSeconds);
+	decay(&this->levitateSeconds);
+	decay(&this->lightSeconds);
+	decay(&this->spellAbsorbSeconds);
+	decay(&this->reflectSeconds);
+	decay(&this->resistSpellSeconds);
+	decay(&this->regenSecondsRemaining);
+	if (this->regenSecondsRemaining == 0.0)
+	{
+		this->regenAmount = 0;
+		this->regenTickSeconds = 0.0;
+	}
+
+	for (int i = 0; i < PrimaryAttributes::COUNT; i++)
+	{
+		decay(&this->attributeSeconds[i]);
+		if (this->attributeSeconds[i] == 0.0)
+		{
+			this->attributeBonus[i] = 0;
+		}
 	}
 }
 
 void PlayerEffectsState::applyDisease(int diseaseID, double seconds)
 {
 	DebugAssert(diseaseID >= 0);
+	if (this->isDiseased())
+	{
+		return;
+	}
+
 	this->diseaseID = diseaseID;
-	this->diseaseSecondsRemaining = seconds;
+	this->diseaseSecondsRemaining = std::max(seconds, 0.0);
+	this->diseaseTickSeconds = 0.0;
 }
 
 void PlayerEffectsState::applyParalysis(double seconds)
@@ -233,20 +342,373 @@ void PlayerEffectsState::applyParalysis(double seconds)
 	this->paralysisSecondsRemaining = std::max(this->paralysisSecondsRemaining, seconds);
 }
 
-void PlayerEffectsState::applyDrink()
+void PlayerEffectsState::applyPoison(int damagePerSecond, double seconds)
 {
-	this->drunkPercent += 0.15;
+	this->poisonDamagePerSecond = std::max(this->poisonDamagePerSecond, damagePerSecond);
+	this->poisonSecondsRemaining = std::max(this->poisonSecondsRemaining, seconds);
+}
+
+void PlayerEffectsState::applyCurse(int penalty, double seconds)
+{
+	if ((penalty <= 0) || (seconds <= 0.0))
+	{
+		return;
+	}
+
+	this->cursePenalty = std::max(this->cursePenalty, penalty);
+	this->curseSecondsRemaining = std::max(this->curseSecondsRemaining, seconds);
+}
+
+void PlayerEffectsState::applyResistance(int element, int percent, double seconds)
+{
+	if ((element < 0) || (element >= static_cast<int>(std::size(this->resistPercent))))
+	{
+		return;
+	}
+
+	this->resistPercent[element] = std::max(this->resistPercent[element], percent);
+	this->resistSeconds[element] = std::max(this->resistSeconds[element], seconds);
+}
+
+void PlayerEffectsState::addSpellAbsorb(int points)
+{
+	// 2CDD:01BC (spell.rs): Shield overwrites MAGIC_SHIELD (0x41C) rather than stacking infinitely.
+	if (points > 0)
+	{
+		this->spellAbsorb = points;
+	}
+}
+
+void PlayerEffectsState::applyTimedFlag(double *seconds, double duration)
+{
+	DebugAssert(seconds != nullptr);
+	if (duration > 0.0)
+	{
+		*seconds = std::max(*seconds, duration);
+	}
+}
+
+void PlayerEffectsState::applyLight(int strength, double seconds)
+{
+	this->lightStrength = std::max(this->lightStrength, strength);
+	this->applyTimedFlag(&this->lightSeconds, seconds);
+}
+
+void PlayerEffectsState::applySpellChance(double *seconds, int *percent, int chance, double duration)
+{
+	DebugAssert(seconds != nullptr);
+	DebugAssert(percent != nullptr);
+	*percent = std::max(*percent, chance);
+	this->applyTimedFlag(seconds, duration);
+}
+
+void PlayerEffectsState::applyAttributeBonus(int attributeIndex, int points, double seconds)
+{
+	if ((attributeIndex < 0) || (attributeIndex >= PrimaryAttributes::COUNT) || (seconds <= 0.0) || (points == 0))
+	{
+		return;
+	}
+
+	this->attributeBonus[attributeIndex] = points;
+	this->attributeSeconds[attributeIndex] = std::max(this->attributeSeconds[attributeIndex], seconds);
+}
+
+void PlayerEffectsState::restoreAttribute(int attributeIndex, int points)
+{
+	if ((attributeIndex < 0) || (attributeIndex >= PrimaryAttributes::COUNT) || (points <= 0))
+	{
+		return;
+	}
+
+	if (this->attributeBonus[attributeIndex] < 0)
+	{
+		this->attributeBonus[attributeIndex] = std::min(this->attributeBonus[attributeIndex] + points, 0);
+		if (this->attributeBonus[attributeIndex] == 0)
+		{
+			this->attributeSeconds[attributeIndex] = 0.0;
+		}
+	}
+
+	if (this->isCursed() && ((attributeIndex == 1) || (attributeIndex == 2) || (attributeIndex == 6) || (attributeIndex == 7)))
+	{
+		this->cursePenalty = std::max(this->cursePenalty - points, 0);
+		if (this->cursePenalty == 0)
+		{
+			this->curseSecondsRemaining = 0.0;
+		}
+	}
+}
+
+void PlayerEffectsState::armOpenSpell(int power, int casterLevel)
+{
+	this->openSpellPower = std::max(power, 1);
+	this->openSpellLevel = std::max(casterLevel, 1);
+	this->lockSpellLevel = 0;
+}
+
+void PlayerEffectsState::armLockSpell(int casterLevel)
+{
+	this->lockSpellLevel = std::max(casterLevel, 1);
+	this->openSpellPower = 0;
+	this->openSpellLevel = 0;
+}
+
+void PlayerEffectsState::clearArmedDoorSpells()
+{
+	this->openSpellPower = 0;
+	this->openSpellLevel = 0;
+	this->lockSpellLevel = 0;
+	this->wallSpellCharges = 0;
+	this->floorSpellCharges = 0;
+}
+
+void PlayerEffectsState::applyRegen(int amountPerPulse, double periodSeconds, double seconds)
+{
+	if ((amountPerPulse == 0) || (seconds <= 0.0))
+	{
+		return;
+	}
+
+	this->regenAmount = amountPerPulse;
+	this->regenPeriodSeconds = std::max(periodSeconds, 1.0);
+	this->regenSecondsRemaining = std::max(this->regenSecondsRemaining, seconds);
+}
+
+void PlayerEffectsState::applyDrink(int drinkPrice, int endurance, bool isBreton)
+{
+	// 1194:BC01 / 1194:BFB1 (tavern.rs): tolerance is end256 / 25 (or / 12 for Breton).
+	// Exceeding tolerance makes the player drunk with timed attribute penalties.
+	this->drinksConsumed++;
+	const int end256 = ArenaStatUtils::scale100To256(std::max(endurance, 1));
+	const int tolerance = std::max(end256 / (isBreton ? 12 : 25), 1);
+	if (this->drinksConsumed <= tolerance)
+	{
+		return;
+	}
+
+	const int excess = this->drinksConsumed - tolerance;
+	this->drunkPercent = std::max(this->drunkPercent + 0.20, 0.55);
+
+	// 1194:BFB1: 60 game minutes (120 for Breton) converted to real seconds, applying attribute modifiers.
+	const double durationSeconds = isBreton ? 240.0 : 120.0;
+	const int penalty = std::clamp(std::max(drinkPrice / 2, 1) * excess, 2, 30);
+	this->applyAttributeBonus(0, std::min(penalty / 2, 8), durationSeconds); // Slight STR boost
+	this->applyAttributeBonus(1, -penalty, durationSeconds); // INT penalty
+	this->applyAttributeBonus(2, -penalty, durationSeconds); // WIL penalty
+	this->applyAttributeBonus(3, -penalty, durationSeconds); // AGI penalty
+	this->applyAttributeBonus(4, -penalty, durationSeconds); // SPD penalty
+	this->applyAttributeBonus(6, -penalty, durationSeconds); // PER penalty
 }
 
 void PlayerEffectsState::cureDisease()
 {
 	this->diseaseID = -1;
 	this->diseaseSecondsRemaining = 0.0;
+	this->diseaseTickSeconds = 0.0;
+	std::fill(std::begin(this->diseaseAttributePenalty), std::end(this->diseaseAttributePenalty), 0);
 }
 
 void PlayerEffectsState::cureParalysis()
 {
 	this->paralysisSecondsRemaining = 0.0;
+}
+
+void PlayerEffectsState::curePoison()
+{
+	this->poisonSecondsRemaining = 0.0;
+	this->poisonTickSeconds = 0.0;
+	this->poisonDamagePerSecond = 0;
+}
+
+void PlayerEffectsState::cureCurse()
+{
+	this->curseSecondsRemaining = 0.0;
+	this->cursePenalty = 0;
+}
+
+bool PlayerEffectsState::isPoisoned() const
+{
+	return this->poisonSecondsRemaining > 0.0;
+}
+
+bool PlayerEffectsState::isCursed() const
+{
+	return (this->curseSecondsRemaining > 0.0) && (this->cursePenalty > 0);
+}
+
+int PlayerEffectsState::consumePoisonDamage(double dt)
+{
+	if ((this->poisonSecondsRemaining <= 0.0) || (this->poisonDamagePerSecond <= 0))
+	{
+		return 0;
+	}
+
+	this->poisonTickSeconds += dt;
+	if (this->poisonTickSeconds < 1.0)
+	{
+		return 0;
+	}
+
+	this->poisonTickSeconds -= 1.0;
+	return this->poisonDamagePerSecond;
+}
+
+bool PlayerEffectsState::consumeDiseaseTick(double dt, int *outHpLoss, int *outStaminaLoss)
+{
+	*outHpLoss = 0;
+	*outStaminaLoss = 0;
+	if (!this->isDiseased())
+	{
+		return false;
+	}
+
+	// 2EBD:0268 (effects.rs:652-678): diseases pulse once per in-game day (1440 game minutes).
+	constexpr double DiseaseTickPeriodSeconds = static_cast<double>(Clock::SECONDS_IN_A_DAY) / ArenaClockUtils::GameSecondsPerRealTimeSecond;
+	this->diseaseTickSeconds += dt;
+	if (this->diseaseTickSeconds < DiseaseTickPeriodSeconds)
+	{
+		return false;
+	}
+
+	this->diseaseTickSeconds -= DiseaseTickPeriodSeconds;
+	const int kind = (this->diseaseID >= 10) ? ((this->diseaseID - 10) % 14) : (std::abs(this->diseaseID) % 14);
+	switch (kind)
+	{
+	case 0: // Blood fever: STR + END
+		this->diseaseAttributePenalty[0] += 2;
+		this->diseaseAttributePenalty[5] += 2;
+		*outHpLoss = 2;
+		break;
+	case 1: // Brain fever: INT + WIL
+		this->diseaseAttributePenalty[1] += 2;
+		this->diseaseAttributePenalty[2] += 2;
+		break;
+	case 2: // Consumption: STR + END + HP
+		this->diseaseAttributePenalty[0] += 1;
+		this->diseaseAttributePenalty[5] += 2;
+		*outHpLoss = 2;
+		*outStaminaLoss = 4;
+		break;
+	case 3: // Fever: STR + AGI + SPD
+		this->diseaseAttributePenalty[0] += 1;
+		this->diseaseAttributePenalty[3] += 2;
+		this->diseaseAttributePenalty[4] += 2;
+		break;
+	case 4: // Leprosy: PER + END
+		this->diseaseAttributePenalty[6] += 3;
+		this->diseaseAttributePenalty[5] += 1;
+		break;
+	case 5: // Plague: STR + END + SPD + HP
+		this->diseaseAttributePenalty[0] += 2;
+		this->diseaseAttributePenalty[4] += 2;
+		this->diseaseAttributePenalty[5] += 2;
+		*outHpLoss = 3;
+		break;
+	case 6: // Stupor: INT + WIL + AGI
+		this->diseaseAttributePenalty[1] += 2;
+		this->diseaseAttributePenalty[2] += 2;
+		this->diseaseAttributePenalty[3] += 1;
+		break;
+	case 7: // Swamp rot: END + SPD + Stamina
+		this->diseaseAttributePenalty[4] += 2;
+		this->diseaseAttributePenalty[5] += 2;
+		*outStaminaLoss = 5;
+		break;
+	case 8: // Typhoid: STR + WIL + HP
+		this->diseaseAttributePenalty[0] += 2;
+		this->diseaseAttributePenalty[2] += 1;
+		*outHpLoss = 2;
+		break;
+	case 9: // Wizard fever: INT + WIL + LUK
+		this->diseaseAttributePenalty[1] += 3;
+		this->diseaseAttributePenalty[2] += 2;
+		this->diseaseAttributePenalty[7] += 1;
+		break;
+	case 10: // Yellow fever: STR + AGI + END
+		this->diseaseAttributePenalty[0] += 2;
+		this->diseaseAttributePenalty[3] += 1;
+		this->diseaseAttributePenalty[5] += 2;
+		*outHpLoss = 1;
+		break;
+	case 11: // Rattles: AGI + SPD
+		this->diseaseAttributePenalty[3] += 2;
+		this->diseaseAttributePenalty[4] += 2;
+		break;
+	case 12: // Cholera: END + PER + Stamina
+		this->diseaseAttributePenalty[5] += 2;
+		this->diseaseAttributePenalty[6] += 2;
+		*outStaminaLoss = 4;
+		break;
+	default: // Witches' pox: PER + LUK + WIL
+		this->diseaseAttributePenalty[2] += 2;
+		this->diseaseAttributePenalty[6] += 2;
+		this->diseaseAttributePenalty[7] += 2;
+		break;
+	}
+
+	return true;
+}
+
+int PlayerEffectsState::consumeRegen(double dt)
+{
+	if ((this->regenSecondsRemaining <= 0.0) || (this->regenAmount == 0))
+	{
+		return 0;
+	}
+
+	this->regenTickSeconds += dt;
+	if (this->regenTickSeconds < this->regenPeriodSeconds)
+	{
+		return 0;
+	}
+
+	this->regenTickSeconds -= this->regenPeriodSeconds;
+	return this->regenAmount;
+}
+
+PlayerEffectsState::IncomingSpellDefense PlayerEffectsState::rollIncomingSpellDefense(ArenaRandom &random)
+{
+	const int roll = random.next() % 100;
+	if ((this->resistSpellSeconds > 0.0) && (roll < this->resistSpellPercent))
+	{
+		return IncomingSpellDefense::Resisted;
+	}
+
+	if ((this->spellAbsorbSeconds > 0.0) && (roll < this->spellAbsorbPercent))
+	{
+		return IncomingSpellDefense::Absorbed;
+	}
+
+	if ((this->reflectSeconds > 0.0) && (roll < this->reflectPercent))
+	{
+		return IncomingSpellDefense::Reflected;
+	}
+
+	return IncomingSpellDefense::None;
+}
+
+int PlayerEffectsState::mitigateSpellDamage(int healthDelta, int element, ArenaRandom &random)
+{
+	if (healthDelta >= 0)
+	{
+		return healthDelta;
+	}
+
+	if ((element >= 0) && (element < static_cast<int>(std::size(this->resistPercent))) &&
+		(this->resistSeconds[element] > 0.0) && (this->resistPercent[element] > 0) &&
+		((random.next() % 100) < this->resistPercent[element]))
+	{
+		healthDelta /= 2;
+	}
+
+	if ((healthDelta < 0) && (this->spellAbsorb > 0))
+	{
+		const int absorbed = std::min(this->spellAbsorb, -healthDelta);
+		this->spellAbsorb -= absorbed;
+		healthDelta += absorbed;
+	}
+
+	return healthDelta;
 }
 
 void PlayerEffectsState::cureDrunk()
@@ -258,8 +720,51 @@ void PlayerEffectsState::clear()
 {
 	this->diseaseID = -1;
 	this->diseaseSecondsRemaining = 0.0;
+	this->diseaseTickSeconds = 0.0;
+	std::fill(std::begin(this->diseaseAttributePenalty), std::end(this->diseaseAttributePenalty), 0);
 	this->paralysisSecondsRemaining = 0.0;
 	this->drunkPercent = 0.0;
+	this->drinksConsumed = 0;
+	this->poisonSecondsRemaining = 0.0;
+	this->poisonTickSeconds = 0.0;
+	this->poisonDamagePerSecond = 0;
+	this->curseSecondsRemaining = 0.0;
+	this->cursePenalty = 0;
+	this->spellAbsorb = 0;
+	for (int element = 0; element < static_cast<int>(std::size(this->resistPercent)); element++)
+	{
+		this->resistPercent[element] = 0;
+		this->resistSeconds[element] = 0.0;
+	}
+
+	this->invisibleSeconds = 0.0;
+	this->invisibilityBreakSeconds = 0.0;
+	this->sanctuarySeconds = 0.0;
+	this->silenceSeconds = 0.0;
+	this->levitateSeconds = 0.0;
+	this->lightSeconds = 0.0;
+	this->lightStrength = 0;
+	this->spellAbsorbSeconds = 0.0;
+	this->spellAbsorbPercent = 0;
+	this->reflectSeconds = 0.0;
+	this->reflectPercent = 0;
+	this->resistSpellSeconds = 0.0;
+	this->resistSpellPercent = 0;
+	this->openSpellPower = 0;
+	this->openSpellLevel = 0;
+	this->lockSpellLevel = 0;
+	this->wallSpellCharges = 0;
+	this->floorSpellCharges = 0;
+	this->regenAmount = 0;
+	this->regenPeriodSeconds = 1.0;
+	this->regenSecondsRemaining = 0.0;
+	this->regenTickSeconds = 0.0;
+	for (int i = 0; i < PrimaryAttributes::COUNT; i++)
+	{
+		this->attributeBonus[i] = 0;
+		this->attributeSeconds[i] = 0.0;
+		this->gearAttributeBonus[i] = 0;
+	}
 }
 
 PlayerVehicleState::PlayerVehicleState()
@@ -275,6 +780,86 @@ bool PlayerVehicleState::isInVehicle() const
 void PlayerVehicleState::clear()
 {
 	this->occupiedEntityInstID = -1;
+}
+
+RepairJob::RepairJob()
+{
+	this->taken = false;
+	this->readyAtMinute = 0;
+}
+
+QuestRecord::QuestRecord()
+{
+	this->clear();
+}
+
+void QuestRecord::clear()
+{
+	this->kind = QuestRecord::KindFree;
+	this->stage = 0;
+	this->errand = false;
+	this->goalKind = 0;
+	this->madeSeed = 0;
+	this->amount = 0;
+	this->detail = 0;
+	this->startedAtMinute = 0;
+	this->deadlineMinute = 0;
+	this->giverX = -1;
+	this->giverZ = -1;
+	this->goalX = -1;
+	this->goalZ = -1;
+	this->giverDoor = -1;
+	this->goalDoor = -1;
+	this->goalReached = false;
+	this->warned = false;
+	this->originProvinceDefID = -1;
+	this->originLocationIndex = -1;
+	this->targetProvinceDefID = -1;
+	this->targetLocationIndex = -1;
+	this->rewardGold = 0;
+	this->nameSeed = 0;
+	this->creature = -1;
+	this->placeType = 0;
+	this->dungeonNameIndex = 0;
+	this->ambushRow = 0;
+	this->goalName.clear();
+}
+
+QuestFailure::QuestFailure()
+{
+	this->stage = -1;
+	this->locationIndex = -1;
+	this->forgetAt = 0;
+}
+
+QuestBoard::QuestBoard()
+{
+	this->seenProvinceDefID = -1;
+	this->seenLocationIndex = -1;
+	this->ambushCountdown = 10;
+}
+
+void QuestBoard::clearInactive()
+{
+	for (QuestRecord &record : this->errands)
+	{
+		if ((record.kind == QuestRecord::KindUnderway) || (record.kind == QuestRecord::KindFailed))
+		{
+			continue;
+		}
+
+		record.clear();
+	}
+
+	for (QuestRecord &record : this->provinceQuests)
+	{
+		if ((record.kind == QuestRecord::KindUnderway) || (record.kind == QuestRecord::KindFailed))
+		{
+			continue;
+		}
+
+		record.clear();
+	}
 }
 
 Player::Player()
@@ -295,8 +880,59 @@ Player::Player()
 	this->maxSpellPoints = 0.0;
 	this->currentSpellPoints = 0.0;
 	this->queuedMeleeSwingDirection = -1;
+	this->pendingMeleeHit = false;
 	this->level = 0;
 	this->experience = 0;
+	this->staffPieces = 0;
+	this->staffDreamPending = false;
+	this->staffSpoken = false;
+	this->staffAgreed = false;
+	this->staffParchment = false;
+	this->staffPieceMarked = false;
+	this->staffReady = false;
+	this->staffEndingSeen = false;
+	this->artifactStep = 0;
+	this->artifactDone = 0;
+	this->artifactOffered = false;
+	this->artifactInformantTold = false;
+	this->artifactMapLocation = -1;
+	this->artifactNameSeed = 0;
+	this->artifactInformantStartMinute = 0;
+	this->artifactInformantDays = 0;
+	this->artifactInformantPrice = 0;
+	this->artifactInformantProvinceDefID = -1;
+	this->artifactInformantLocationIndex = -1;
+	this->artifactInformantDoorOffset = 0;
+	this->artifactInformantTavernName.clear();
+	this->artifactInformantMet = false;
+	this->artifactInformantPriceNamed = false;
+	this->artifactMapDungeonName.clear();
+	this->artifactNextDungeonName.clear();
+	this->artifactNextProvince = -1;
+	this->artifactNextLocation = -1;
+	this->artifactHeld = false;
+	this->artifactHeldStep = 0;
+	this->artifactCondition = 0;
+	this->artifactCharmDay = -1;
+	this->ambushOpponentSpawnID = -1;
+	this->ambushFactionRow = -1;
+	std::fill(std::begin(this->knownSpells), std::end(this->knownSpells), false);
+	std::fill(std::begin(this->standardSpellRenamed), std::end(this->standardSpellRenamed), false);
+	for (auto &spellName : this->standardSpellNames)
+	{
+		std::fill(std::begin(spellName), std::end(spellName), '\0');
+	}
+	std::fill(std::begin(this->customSpellKnown), std::end(this->customSpellKnown), false);
+	for (ArenaTypes::SpellData &customSpell : this->customSpells)
+	{
+		customSpell = {};
+	}
+	this->selectedSpellIndex = -1;
+	this->selectedPotionSlot = -1;
+	this->blessing = 0;
+	this->blessingWeek = 0;
+	this->lastDonation = 0;
+	this->donatedAtMinute = 0;
 	this->gold = 0;
 	this->clearKeyInventory();
 }
@@ -321,18 +957,76 @@ void Player::init(const std::string &displayName, bool male, CharacterRaceDefini
 	this->currentHealth = maxHealth;
 	this->maxStamina = maxStamina;
 	this->currentStamina = maxStamina;
+	const CharacterClassDefinition &initCharClassDef = CharacterClassLibrary::getInstance().getDefinition(charClassDefID);
 	this->maxSpellPoints = maxSpellPoints;
-	this->currentSpellPoints = maxSpellPoints;
+	// 1194:1408 / character.rs: Sorcerer (0x23, canRecoverSpellPoints == false) starts with 0 current SP.
+	this->currentSpellPoints = initCharClassDef.canRecoverSpellPoints ? maxSpellPoints : 0;
 	this->effectsState.clear();
 	this->setWeaponAnimationFromItem(-1);
 	this->queuedMeleeSwingDirection = -1;
+	this->pendingMeleeHit = false;
 	this->level = 1;
 	this->experience = 0;
+	this->staffPieces = 0;
+	this->staffDreamPending = false;
+	this->staffSpoken = false;
+	this->staffAgreed = false;
+	this->staffParchment = false;
+	this->staffPieceMarked = false;
+	this->staffReady = false;
+	this->staffEndingSeen = false;
+	this->artifactStep = 0;
+	this->artifactDone = 0;
+	this->artifactOffered = false;
+	this->artifactInformantTold = false;
+	this->artifactMapLocation = -1;
+	this->artifactNameSeed = 0;
+	this->artifactInformantStartMinute = 0;
+	this->artifactInformantDays = 0;
+	this->artifactInformantPrice = 0;
+	this->artifactInformantProvinceDefID = -1;
+	this->artifactInformantLocationIndex = -1;
+	this->artifactInformantDoorOffset = 0;
+	this->artifactInformantTavernName.clear();
+	this->artifactInformantMet = false;
+	this->artifactInformantPriceNamed = false;
+	this->artifactMapDungeonName.clear();
+	this->artifactNextDungeonName.clear();
+	this->artifactNextProvince = -1;
+	this->artifactNextLocation = -1;
+	this->artifactHeld = false;
+	this->artifactHeldStep = 0;
+	this->artifactCondition = 0;
+	this->artifactCharmDay = -1;
+	this->ambushOpponentSpawnID = -1;
+	this->ambushFactionRow = -1;
+	std::fill(std::begin(this->standardSpellRenamed), std::end(this->standardSpellRenamed), false);
+	for (auto &spellName : this->standardSpellNames)
+	{
+		std::fill(std::begin(spellName), std::end(spellName), '\0');
+	}
+	std::fill(std::begin(this->customSpellKnown), std::end(this->customSpellKnown), false);
+	for (ArenaTypes::SpellData &customSpell : this->customSpells)
+	{
+		customSpell = ArenaTypes::SpellData();
+	}
+	SpellCast::learnStartingSpells(*this);
+	this->selectedPotionSlot = -1;
 	this->primaryAttributes = primaryAttributes;
 	this->inventory.clear();
+	for (RepairJob &repairJob : this->repairJobs)
+	{
+		repairJob = RepairJob();
+	}
+	this->blessing = 0;
+	this->blessingWeek = 0;
+	this->lastDonation = 0;
+	this->donatedAtMinute = 0;
 	this->gold = gold;
 	this->clearKeyInventory();
+	this->quests = QuestBoard();
 
+	this->freePhysicsBody(physicsSystem);
 	if (!TryCreatePhysicsCharacters(physicsSystem, isGhostModeActive, &this->physicsCharacter, &this->physicsCharacterVirtual, &this->physicsCharVsCharCollision))
 	{
 		DebugCrash("Couldn't create player physics collider.");
@@ -343,6 +1037,9 @@ void Player::init(const std::string &displayName, bool male, CharacterRaceDefini
 
 	this->setCameraFrameFromDirection(CardinalDirection::North3D);
 	this->movementType = PlayerMovementType::Default;
+	this->groundState = PlayerGroundState();
+	this->prevGroundState = PlayerGroundState();
+	this->climbingState = PlayerClimbingState();
 	this->vehicleState.clear();
 	this->movementSoundProgress = 0.0;
 }
@@ -351,12 +1048,20 @@ void Player::freePhysicsBody(JPH::PhysicsSystem &physicsSystem)
 {
 	if (this->physicsCharacter != nullptr)
 	{
+		const JPH::BodyID &existingBodyID = this->physicsCharacter->GetBodyID();
+		if (!existingBodyID.IsInvalid() && physicsSystem.GetBodyInterface().IsAdded(existingBodyID))
+		{
+			this->physicsCharacter->RemoveFromPhysicsSystem();
+		}
+
 		this->physicsCharacter->Release();
 		this->physicsCharacter = nullptr;
 	}
 
 	if (this->physicsCharacterVirtual != nullptr)
 	{
+		this->physicsCharVsCharCollision.Remove(this->physicsCharacterVirtual);
+		this->physicsCharacterVirtual->SetCharacterVsCharacterCollision(nullptr);
 		this->physicsCharacterVirtual->Release();
 		this->physicsCharacterVirtual = nullptr;
 	}
@@ -427,6 +1132,7 @@ void Player::setWeaponAnimationFromItem(ItemDefinitionID itemDefID)
 	}
 	
 	InitWeaponAnimationInstance(this->weaponAnimInst, weaponAnimDefID);
+	this->pendingMeleeHit = false;
 }
 
 void Player::addToKeyInventory(int keyID)
@@ -681,7 +1387,167 @@ Double2 Player::getGroundDirectionXZ() const
 
 double Player::getJumpMagnitude() const
 {
-	return PlayerConstants::JUMP_SPEED;
+	// controls.rs:594 / ArenaPlayerUtils: Acrobat (class 9) gets enhanced jump, scaled with Strength.
+	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(this->charClassDefID);
+	const double classScale = (charClassDef.originalClassIndex == 9) ? 1.45 : 1.0;
+	const double strengthScale = std::clamp(0.85 + (static_cast<double>(this->getAttributeCurrent(0)) / 250.0), 0.85, 1.25);
+	return PlayerConstants::JUMP_SPEED * classScale * strengthScale;
+}
+
+int Player::getAttributeCurrent(int attributeIndex) const
+{
+	const Span<const PrimaryAttribute> attributes = this->primaryAttributes.getView();
+	if ((attributeIndex < 0) || (attributeIndex >= attributes.getCount()))
+	{
+		return 1;
+	}
+
+	int value = attributes[attributeIndex].maxValue;
+	if ((attributeIndex >= 0) && (attributeIndex < PrimaryAttributes::COUNT))
+	{
+		value += this->effectsState.attributeBonus[attributeIndex];
+		value += this->effectsState.gearAttributeBonus[attributeIndex];
+		value -= this->effectsState.diseaseAttributePenalty[attributeIndex];
+		if (this->effectsState.isCursed() && ((attributeIndex == 1) || (attributeIndex == 2) || (attributeIndex == 6) || (attributeIndex == 7)))
+		{
+			value -= this->effectsState.cursePenalty;
+		}
+	}
+
+	return std::clamp(value, 1, 100);
+}
+
+void Player::setGearEnchantmentEquipped(ItemInstance &item, const ItemDefinition &itemDef, bool equipped)
+{
+	int attribute = -1;
+	int gainMax = 10;
+	switch (itemDef.type)
+	{
+	case ItemType::Weapon:
+		attribute = itemDef.weapon.enchantAttribute;
+		break;
+	case ItemType::Armor:
+		attribute = itemDef.armor.enchantAttribute;
+		break;
+	case ItemType::Shield:
+		attribute = itemDef.shield.enchantAttribute;
+		break;
+	case ItemType::Accessory:
+		attribute = itemDef.accessory.attributeID;
+		if ((itemDef.accessory.typeID >= 0) && (itemDef.accessory.typeID < static_cast<int>(std::size(BinaryAssetLibrary::getInstance().getExeData().equipment.enhancementItemAttributeGains))))
+		{
+			gainMax = BinaryAssetLibrary::getInstance().getExeData().equipment.enhancementItemAttributeGains[itemDef.accessory.typeID];
+		}
+		break;
+	default:
+		break;
+	}
+
+	if ((attribute < 0) || (attribute >= PrimaryAttributes::COUNT))
+	{
+		if (!equipped)
+		{
+			item.enchantmentBonusApplied = 0;
+		}
+		return;
+	}
+
+	if (equipped)
+	{
+		if (item.enchantmentBonusApplied != 0)
+		{
+			return;
+		}
+
+		const int gain = std::min(gainMax, 100 - this->getAttributeCurrent(attribute));
+		if (gain <= 0)
+		{
+			return;
+		}
+
+		this->effectsState.gearAttributeBonus[attribute] += gain;
+		item.enchantmentBonusApplied = gain;
+		return;
+	}
+
+	if (item.enchantmentBonusApplied != 0)
+	{
+		this->effectsState.gearAttributeBonus[attribute] -= item.enchantmentBonusApplied;
+		item.enchantmentBonusApplied = 0;
+	}
+}
+
+std::string Player::getSpellDisplayName(int spellIndex) const
+{
+	const std::array<char, 33> *stored = nullptr;
+	if ((spellIndex >= StandardSpellCount) && (spellIndex < (StandardSpellCount + CustomSpellCount)))
+	{
+		stored = &this->customSpells[spellIndex - StandardSpellCount].name;
+	}
+	else if ((spellIndex >= 0) && (spellIndex < StandardSpellCount) && this->standardSpellRenamed[spellIndex])
+	{
+		stored = nullptr;
+		const char *renamed = this->standardSpellNames[spellIndex];
+		return std::string(renamed, std::find(renamed, renamed + 33, '\0'));
+	}
+	else if ((spellIndex >= 0) && (spellIndex < StandardSpellCount))
+	{
+		stored = &BinaryAssetLibrary::getInstance().getStandardSpells()[spellIndex].name;
+	}
+
+	if (stored == nullptr)
+	{
+		return std::string();
+	}
+
+	const auto end = std::find(stored->begin(), stored->end(), '\0');
+	return std::string(stored->begin(), end);
+}
+
+void Player::setSpellDisplayName(int spellIndex, const std::string &name)
+{
+	char *destination = nullptr;
+	int limit = 0;
+	if ((spellIndex >= StandardSpellCount) && (spellIndex < (StandardSpellCount + CustomSpellCount)))
+	{
+		destination = this->customSpells[spellIndex - StandardSpellCount].name.data();
+		limit = static_cast<int>(this->customSpells[spellIndex - StandardSpellCount].name.size());
+	}
+	else if ((spellIndex >= 0) && (spellIndex < StandardSpellCount))
+	{
+		this->standardSpellRenamed[spellIndex] = true;
+		destination = this->standardSpellNames[spellIndex];
+		limit = static_cast<int>(std::size(this->standardSpellNames[spellIndex]));
+	}
+
+	if (destination == nullptr)
+	{
+		return;
+	}
+
+	std::fill(destination, destination + limit, '\0');
+	const int count = std::min(static_cast<int>(name.size()), limit - 1);
+	for (int i = 0; i < count; i++)
+	{
+		destination[i] = name[i];
+	}
+}
+
+int Player::getBlessing(uint32_t nowMinute) const
+{
+	return (this->blessingWeek == (nowMinute / 10080)) ? this->blessing : 0;
+}
+
+void Player::addBlessing(int amount, uint32_t nowMinute)
+{
+	const uint32_t week = nowMinute / 10080;
+	if (this->blessingWeek != week)
+	{
+		this->blessing = 0;
+		this->blessingWeek = week;
+	}
+
+	this->blessing = static_cast<uint16_t>(this->blessing + amount);
 }
 
 double Player::getMaxMoveSpeed() const
@@ -699,14 +1565,20 @@ double Player::getMaxMoveSpeed() const
 		}
 	}
 
-	const int speedAttribute = this->primaryAttributes.speed.maxValue; // @todo use currentValue eventually
+	const int speedAttribute = this->getAttributeCurrent(4);
 	const int speedAttributeAs256 = ArenaStatUtils::scale100To256(speedAttribute);
 
+	// 1194:4D99 (loot_window.rs): LOAD = 0 up to 1.5 * STR; above 1.5 * STR scales (excess / (0.75 * STR)) * 256.
 	const double currentWeight = this->inventory.getWeight();
-	const int strengthAttribute = this->primaryAttributes.strength.maxValue; // @todo use currentValue eventually
-	const int maxWeight = ArenaPlayerUtils::calculateMaxWeight(strengthAttribute);
-	const double encumbrancePercent = currentWeight / static_cast<double>(maxWeight);
-	const int encumbranceMod = std::clamp(static_cast<int>(std::round(encumbrancePercent * 256.0)), 0, 256);
+	const int strengthAttribute = this->getAttributeCurrent(0);
+	const double freeWeightLimit = static_cast<double>(strengthAttribute) * 1.5;
+	int encumbranceMod = 0;
+	if ((currentWeight > freeWeightLimit) && (freeWeightLimit > 0.0))
+	{
+		const double excess = currentWeight - freeWeightLimit;
+		const double loadScale = excess / (freeWeightLimit * 0.5);
+		encumbranceMod = std::clamp(static_cast<int>(std::round(loadScale * 256.0)), 0, 256);
+	}
 
 	const int arenaUnitsPerFrame = ArenaPlayerUtils::getBaseSpeed(speedAttributeAs256, encumbranceMod);
 	const int arenaUnitsPerSecond = arenaUnitsPerFrame * ArenaRenderUtils::FRAMES_PER_SECOND;
@@ -813,8 +1685,9 @@ void Player::setGhostModeActive(bool active, JPH::PhysicsSystem &physicsSystem)
 
 bool Player::isHealthCriticallyLow() const
 {
+	// 2686:0158 (status.rs:172): critically hurt at <= 10% max HP.
 	const double healthPercent = std::clamp(this->currentHealth / this->maxHealth, 0.0, 1.0);
-	return healthPercent <= 0.15;
+	return healthPercent <= 0.10;
 }
 
 bool Player::canRestUntilHealed() const
@@ -832,7 +1705,23 @@ bool Player::canRestUntilHealed() const
 
 void Player::applyRestHealing(int restFactor, int tavernRoomType, const ExeData &exeData)
 {
-	// @todo: Attribute recovery
+	// 2901:026E (rest.rs): each drained attribute recovers toward base by endurance / 10 per hour.
+	const int currentEndurance = this->getAttributeCurrent(5);
+	const int attrRecovery = (currentEndurance * restFactor) / 10;
+	if (attrRecovery > 0)
+	{
+		for (int i = 0; i < PrimaryAttributes::COUNT; i++)
+		{
+			if (this->effectsState.attributeBonus[i] < 0)
+			{
+				this->effectsState.attributeBonus[i] = std::min(this->effectsState.attributeBonus[i] + attrRecovery, 0);
+			}
+			if (this->effectsState.diseaseAttributePenalty[i] > 0)
+			{
+				this->effectsState.diseaseAttributePenalty[i] = std::max(this->effectsState.diseaseAttributePenalty[i] - attrRecovery, 0);
+			}
+		}
+	}
 
 	// Health recovery
 	const int bonusHealing = ArenaPlayerUtils::calculateEnduranceDerivedBonuses(this->primaryAttributes.endurance.maxValue).healMod;
@@ -841,15 +1730,13 @@ void Player::applyRestHealing(int restFactor, int tavernRoomType, const ExeData 
 	const int healingMultiplier = (bonusHealing * 5) + 60 + charClassDef.restHealingBonus;
 	int healAmount = (static_cast<int>(this->maxHealth) * restFactor * healingMultiplier) / 1000;
 
-	// The original game checks whether the player is the Barbarian class here and ANDs the healMod against
-	// itself. If the healMod is <= 0 it zeroes out an already-zero value to which roomModifier is added, having
-	// no effect. Possibly the AND was supposed to be an ADD, so that the Barbarian would get 2x the healMod,
-	// or 0 if the healMod was negative, added to roomModifier before multiplying it by restFactor.
+	// 2901:026E (rest.rs:240-245): Barbarian (class 0x0F) adds positive healMod per hour during rest.
+	const int barbarianBonus = ((charClassDef.originalClassIndex == 0x0F) && (bonusHealing > 0)) ? (bonusHealing * restFactor) : 0;
 
 	const Span<const int8_t> tavernRoomHealModifiers = exeData.services.tavernRoomHealModifiers;
 	const int roomModifier = tavernRoomHealModifiers[tavernRoomType];
 	const int roomRestHealAmount = roomModifier * restFactor;
-	healAmount += roomRestHealAmount;
+	healAmount += roomRestHealAmount + barbarianBonus;
 	healAmount = std::max(healAmount, 1);
 	this->currentHealth = std::min(this->currentHealth + healAmount, this->maxHealth);
 
@@ -944,7 +1831,7 @@ void Player::updateGroundState(double dt, Game &game, const JPH::PhysicsSystem &
 			const bool areFeetInChasm = playerFeetPosition.y <= chasmMiddleY; // Arbitrary "deep enough"
 			const bool areFeetInWater = (playerFeetPosition.y <= chasmLowerPortionY) && chasmDef.allowsSwimming;
 
-			newGroundState.isSwimming = newGroundState.recentlyOnGround && chasmDef.allowsSwimming && areFeetInWater;
+			newGroundState.isSwimming = !this->vehicleState.isInVehicle() && newGroundState.recentlyOnGround && chasmDef.allowsSwimming && areFeetInWater;
 			newGroundState.hasSplashedInChasm = this->groundState.hasSplashedInChasm;
 			newGroundState.isFeetInsideChasm = areFeetInChasm;
 		}
@@ -963,7 +1850,14 @@ void Player::prePhysicsStep(double dt, Game &game)
 		return;
 	}
 
-	if (this->movementType == PlayerMovementType::Default && !this->groundState.onGround)
+	if (this->effectsState.isLevitating())
+	{
+		// 0000:F9C4 skips the fall while levitating. Horizontal movement is unchanged.
+		Double3 velocity = this->getPhysicsVelocity();
+		velocity.y = 0.0;
+		this->setPhysicsVelocity(velocity);
+	}
+	else if (this->movementType == PlayerMovementType::Default && !this->groundState.onGround)
 	{
 		// Apply gravity to Character as gravity factor is 0 when with CharacterVirtual.
 		this->accelerate(-Double3::UnitY, Physics::GRAVITY, dt);
@@ -1030,11 +1924,14 @@ void Player::postPhysicsStep(double dt, Game &game)
 			entityChunkManager.setVehicleSideViewEnabled(true);
 		}
 	}
-	else if (!this->groundState.isFeetInsideChasm)
+	else
 	{
-		this->groundState.hasSplashedInChasm = false;
+		if (!this->groundState.isFeetInsideChasm)
+		{
+			this->groundState.hasSplashedInChasm = false;
+		}
 
-		if (this->prevGroundState.isFeetInsideChasm)
+		if (this->prevGroundState.isSwimming)
 		{
 			if (activeMapType != MapType::Interior)
 			{
@@ -1046,7 +1943,7 @@ void Player::postPhysicsStep(double dt, Game &game)
 		}
 	}
 
-	const bool isMovementSoundAccumulating = (this->movementType != PlayerMovementType::Climbing) && this->groundState.recentlyOnGround && this->isMoving();
+	const bool isMovementSoundAccumulating = (this->movementType != PlayerMovementType::Climbing) && !this->effectsState.isLevitating() && this->groundState.recentlyOnGround && this->isMoving();
 	if (isMovementSoundAccumulating)
 	{
 		const Double2 physicsVelocityXZ = physicsVelocity.getXZ();
@@ -1070,19 +1967,35 @@ void Player::postPhysicsStep(double dt, Game &game)
 			{
 				nullptr, // Exterior (no sound)
 				ArenaSoundName::DirtLeft, // Interior
-				ArenaSoundName::MudLeft, // Exterior rain (unused)
-				ArenaSoundName::SnowLeft, // Exterior snow (unused)
+				ArenaSoundName::MudLeft, // Exterior rain
+				ArenaSoundName::SnowLeft, // Exterior snow
 				ArenaSoundName::Swim // Swimming
 			};
 
 			int movementSoundNameIndex = 0;
 			if (this->groundState.isSwimming)
 			{
-				movementSoundNameIndex = 4;
+				// 0000:FD77 (steps.rs): skip every other stroke while in a boat/vehicle on water.
+				if (!this->vehicleState.isInVehicle() || isRightStepReady)
+				{
+					movementSoundNameIndex = 4;
+				}
 			}
 			else if (activeMapType == MapType::Interior)
 			{
 				movementSoundNameIndex = 1;
+			}
+			else
+			{
+				const WeatherType weatherType = gameState.getWeatherDefinition().type;
+				if (weatherType == WeatherType::Rain)
+				{
+					movementSoundNameIndex = 2;
+				}
+				else if (weatherType == WeatherType::Snow)
+				{
+					movementSoundNameIndex = 3;
+				}
 			}
 
 			DebugAssertIndex(movementSoundNames, movementSoundNameIndex);

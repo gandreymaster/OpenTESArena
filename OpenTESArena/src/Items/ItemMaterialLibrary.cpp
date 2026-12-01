@@ -9,7 +9,9 @@ void ItemMaterialLibrary::init(const ExeData &exeData)
 	for (int i = 0; i < materialNames.getCount(); i++)
 	{
 		ItemMaterialDefinition materialDef;
-		materialDef.init(materialNames[i].c_str(), -1, -1, -1);
+		const int ratingBonus = static_cast<int>(exeData.equipment.materialBonuses[i]);
+		const int priceQuarterMult = static_cast<int>(exeData.equipment.materialPriceMultipliers[i]);
+		materialDef.init(materialNames[i].c_str(), ratingBonus, priceQuarterMult, 1);
 		this->materialDefs.emplace_back(std::move(materialDef));
 	}
 }

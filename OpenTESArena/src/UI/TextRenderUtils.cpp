@@ -95,18 +95,15 @@ std::vector<TextRenderTabColorOverrideEntry> TextRenderUtils::getLineTabColorOve
 		const std::string charUtf8(1, c);
 		if ((charUtf8.size() == 1) && (charUtf8[0] == '\t') && (i < (charCount - 1)))
 		{
-			const uint8_t paletteIndex = static_cast<uint8_t>(line[i + 1]);
-			Color paletteColor = Colors::Magenta;
 			if (palette != nullptr)
 			{
-				paletteColor = (*palette)[paletteIndex];
+				const uint8_t paletteIndex = static_cast<uint8_t>(line[i + 1]);
+				TextRenderTabColorOverrideEntry entry;
+				entry.charIdIndex = i + 2;
+				entry.color = (*palette)[paletteIndex];
+				tabColorOverrideEntries.emplace_back(std::move(entry));
 			}
-
-			TextRenderTabColorOverrideEntry entry;
-			entry.charIdIndex = i + 2;
-			entry.color = paletteColor;
-			tabColorOverrideEntries.emplace_back(std::move(entry));
-			i += 2;
+			i += 1;
 		}
 	}
 

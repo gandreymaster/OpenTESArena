@@ -17,6 +17,7 @@ struct VoxelDoorAnimationInstance
 	WEInt z;
 	double speed;
 	double percentOpen;
+	double openHoldSeconds;
 	VoxelDoorAnimationStateType stateType;
 
 	VoxelDoorAnimationInstance();

@@ -9,6 +9,8 @@ struct LocationInstance
 	std::string nameOverride; // Useful for quest dungeons.
 	int locationDefIndex; // Index in province location definitions.
 	bool visible;
+	// 26F7:0C0A mode 4. A random dungeon already named for the main quest artifact.
+	bool mainQuestDungeonUsed;
 
 	void init(int locationDefIndex, const LocationDefinition &locationDef);
 

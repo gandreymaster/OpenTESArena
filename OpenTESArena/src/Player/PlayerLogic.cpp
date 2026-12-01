@@ -22,6 +22,7 @@
 #include "../World/CardinalDirectionName.h"
 #include "../World/MapLogic.h"
 #include "../World/MapType.h"
+#include "../WorldMap/ArenaLocationUtils.h"
 
 #include "components/utilities/String.h"
 
@@ -317,6 +318,177 @@ namespace PlayerLogic
 		return inputAcceleration;
 	}
 
+	bool TryCopyVoxelIds(const VoxelChunk &chunk, int searchY, ArenaVoxelType type, VoxelShapeDefID *shape, VoxelTextureDefID *texture, VoxelShadingDefID *shading, VoxelTraitsDefID *traits)
+	{
+		if ((searchY < 0) || (searchY >= chunk.height))
+		{
+			return false;
+		}
+
+		for (WEInt z = 0; z < Chunk::DEPTH; z++)
+		{
+			for (SNInt x = 0; x < Chunk::WIDTH; x++)
+			{
+				const VoxelTraitsDefID traitsID = chunk.traitsDefIDs.get(x, searchY, z);
+				if (chunk.traitsDefs[traitsID].type != type)
+				{
+					continue;
+				}
+
+				*shape = chunk.shapeDefIDs.get(x, searchY, z);
+				*texture = chunk.textureDefIDs.get(x, searchY, z);
+				*shading = chunk.shadingDefIDs.get(x, searchY, z);
+				*traits = traitsID;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	void WriteVoxelIds(VoxelChunk &chunk, const VoxelInt3 &voxel, VoxelShapeDefID shape, VoxelTextureDefID texture, VoxelShadingDefID shading, VoxelTraitsDefID traits)
+	{
+		chunk.setShapeDefID(voxel.x, voxel.y, voxel.z, shape);
+		chunk.setTextureDefID(voxel.x, voxel.y, voxel.z, texture);
+		chunk.setShadingDefID(voxel.x, voxel.y, voxel.z, shading);
+		chunk.setTraitsDefID(voxel.x, voxel.y, voxel.z, traits);
+		chunk.setFaceActivationDirty(voxel.x, voxel.y, voxel.z);
+
+		const VoxelInt3 adjacentVoxels[] =
+		{
+			VoxelUtils::getVoxelWithOffset(voxel, VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(voxel, -VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(voxel, VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(voxel, -VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(voxel, VoxelInt3::UnitZ),
+			VoxelUtils::getVoxelWithOffset(voxel, -VoxelInt3::UnitZ)
+		};
+		for (const VoxelInt3 &adj : adjacentVoxels)
+		{
+			if (chunk.isValidVoxel(adj.x, adj.y, adj.z))
+			{
+				chunk.setFaceActivationDirty(adj.x, adj.y, adj.z);
+			}
+		}
+	}
+
+	bool TryApplyTerrainSpell(Game &game, VoxelChunk &chunk, const VoxelInt3 &voxel, const WorldInt3 &worldVoxel)
+	{
+		Player &player = game.player;
+		const int wallCharges = player.effectsState.wallSpellCharges;
+		const int floorCharges = player.effectsState.floorSpellCharges;
+		if ((wallCharges == 0) && (floorCharges == 0))
+		{
+			return false;
+		}
+
+		const CoordDouble2 feetCoord = VoxelUtils::worldPointToCoord(player.getFeetPosition().getXZ());
+		const WorldInt2 feetWorld = VoxelUtils::chunkVoxelToWorldVoxel(feetCoord.chunk, VoxelUtils::pointToVoxel(feetCoord.point));
+		const bool isPlayerSquare = (worldVoxel.x == feetWorld.x) && (worldVoxel.z == feetWorld.y);
+		const VoxelTraitsDefID traitsID = chunk.traitsDefIDs.get(voxel.x, voxel.y, voxel.z);
+		const ArenaVoxelType voxelType = chunk.traitsDefs[traitsID].type;
+		VoxelDoorDefID doorDefID;
+		const bool isDoor = chunk.tryGetDoorDefID(voxel.x, voxel.y, voxel.z, &doorDefID);
+		VoxelTransitionDefID transitionDefID;
+		const bool isTransition = chunk.tryGetTransitionDefID(voxel.x, voxel.y, voxel.z, &transitionDefID);
+
+		auto fail = []()
+		{
+			GameWorldUI::setActionText("The spell failed.");
+			return true;
+		};
+
+		if (wallCharges > 0)
+		{
+			// Create Wall raises a wall at layer y = 1 above an open floor square.
+			const VoxelInt3 wallVoxel(voxel.x, 1, voxel.z);
+			if (isPlayerSquare || (voxelType != ArenaVoxelType::Floor) || !chunk.isValidVoxel(wallVoxel.x, wallVoxel.y, wallVoxel.z))
+			{
+				return fail();
+			}
+
+			const VoxelTraitsDefID aboveTraitsID = chunk.traitsDefIDs.get(wallVoxel.x, wallVoxel.y, wallVoxel.z);
+			if (chunk.traitsDefs[aboveTraitsID].type != ArenaVoxelType::None)
+			{
+				return fail();
+			}
+
+			VoxelShapeDefID shape;
+			VoxelTextureDefID texture;
+			VoxelShadingDefID shading;
+			VoxelTraitsDefID traits;
+			if (!TryCopyVoxelIds(chunk, 1, ArenaVoxelType::Wall, &shape, &texture, &shading, &traits))
+			{
+				return fail();
+			}
+
+			WriteVoxelIds(chunk, wallVoxel, shape, texture, shading, traits);
+			player.effectsState.wallSpellCharges--;
+			GameWorldUI::setActionText(("Create walls: " + std::to_string(player.effectsState.wallSpellCharges)).c_str());
+			return true;
+		}
+
+		if (wallCharges < 0)
+		{
+			// Passwall clears a solid wall voxel at y = 1 to Air.
+			if ((voxel.y != 1) || (voxelType != ArenaVoxelType::Wall) || isDoor || isTransition)
+			{
+				return fail();
+			}
+
+			WriteVoxelIds(chunk, voxel, VoxelChunk::AIR_SHAPE_DEF_ID, VoxelChunk::AIR_TEXTURE_DEF_ID, VoxelChunk::AIR_SHADING_DEF_ID, VoxelChunk::AIR_TRAITS_DEF_ID);
+			game.gameState.recordActiveLevelClearedWall(CoordInt3(chunk.position, voxel));
+			player.effectsState.wallSpellCharges++;
+			GameWorldUI::setActionText(("Destroy walls: " + std::to_string(-player.effectsState.wallSpellCharges)).c_str());
+			return true;
+		}
+
+		if (floorCharges < 0)
+		{
+			if (isPlayerSquare || (voxelType != ArenaVoxelType::Floor))
+			{
+				return fail();
+			}
+
+			int fadeAnimInstIndex;
+			if (!chunk.tryGetFadeAnimInstIndex(voxel.x, voxel.y, voxel.z, &fadeAnimInstIndex))
+			{
+				VoxelFadeAnimationInstance fadeAnimInst;
+				fadeAnimInst.init(voxel.x, voxel.y, voxel.z, ArenaVoxelUtils::FADING_VOXEL_SECONDS);
+				chunk.fadeAnimInsts.emplace_back(std::move(fadeAnimInst));
+			}
+
+			player.effectsState.floorSpellCharges++;
+			GameWorldUI::setActionText(("Create pits: " + std::to_string(-player.effectsState.floorSpellCharges)).c_str());
+			return true;
+		}
+
+		if (voxelType != ArenaVoxelType::Chasm)
+		{
+			return fail();
+		}
+
+		VoxelShapeDefID shape;
+		VoxelTextureDefID texture;
+		VoxelShadingDefID shading;
+		VoxelTraitsDefID traits;
+		if (!TryCopyVoxelIds(chunk, 0, ArenaVoxelType::Floor, &shape, &texture, &shading, &traits))
+		{
+			return fail();
+		}
+
+		WriteVoxelIds(chunk, voxel, shape, texture, shading, traits);
+		const auto chasmIter = chunk.chasmDefIndices.find(voxel);
+		if (chasmIter != chunk.chasmDefIndices.end())
+		{
+			chunk.chasmDefIndices.erase(chasmIter);
+		}
+
+		player.effectsState.floorSpellCharges--;
+		GameWorldUI::setActionText(("Fill pits: " + std::to_string(player.effectsState.floorSpellCharges)).c_str());
+		return true;
+	}
+
 	void handleRayCastHitVoxel(Game &game, const RayCastHit &hit, bool isPrimaryInteraction, GameWorldInteractionType interactionType,
 		bool debugDestroyVoxel, double ceilingScale, VoxelChunkManager &voxelChunkManager)
 	{
@@ -328,6 +500,13 @@ namespace PlayerLogic
 		const VoxelInt3 voxel = voxelHit.voxelCoord.voxel;
 
 		VoxelChunk &voxelChunk = voxelChunkManager.getChunkAtPosition(chunkPos);
+		if (isPrimaryInteraction && ((game.player.effectsState.wallSpellCharges != 0) || (game.player.effectsState.floorSpellCharges != 0)))
+		{
+			const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(voxelHit.voxelCoord);
+			TryApplyTerrainSpell(game, voxelChunk, voxel, worldVoxel);
+			return;
+		}
+
 		const VoxelTraitsDefID voxelTraitsDefID = voxelChunk.traitsDefIDs.get(voxel.x, voxel.y, voxel.z);
 		const VoxelTraitsDefinition &voxelTraitsDef = voxelChunk.traitsDefs[voxelTraitsDefID];
 		const ArenaVoxelType voxelType = voxelTraitsDef.type;
@@ -335,7 +514,8 @@ namespace PlayerLogic
 		GameState &gameState = game.gameState;
 		const MapType mapType = gameState.getActiveMapType();
 		const Clock &clock = gameState.getClock();
-		const bool isNight = ArenaClockUtils::nightMusicIsActive(clock);
+		// 0000:50A9 / weapon.rs:475: shops/buildings are open 6:00..18:00 (0x100..0x300), closed otherwise.
+		const bool isNight = (clock.hours < 6) || (clock.hours >= 18);
 		const Player &player = game.player;
 		Random &random = game.random;
 		ArenaRandom &arenaRandom = game.arenaRandom;
@@ -382,28 +562,49 @@ namespace PlayerLogic
 						const InteriorEntranceTransitionDefinition &interiorEntranceTransitionDef = transitionDef.interiorEntrance;
 						const ArenaInteriorType interiorType = interiorEntranceTransitionDef.interiorGenInfo.interiorType;
 						const bool isPalace = interiorType == ArenaInteriorType::Palace;
-						if (isPalace && isNight)
+						// trigger.rs:280-302: Imperial Palace (center province) bypasses night closure (accessible with 8 staff pieces).
+						const bool isImperialPalace = isPalace && (gameState.getProvinceDefinition().originalProvinceIndex == ArenaLocationUtils::CENTER_PROVINCE_INDEX);
+						if (isPalace && isNight && !isImperialPalace)
 						{
 							GameWorldUI::showTextPopUp(exeData.services.palaceClosedAtNight.c_str(), GameWorldUiView::StatusPopUpFontName, GameWorldUiView::StatusPopUpTextAlignment);
 							return;
 						}
 
-						const bool canEntranceBeLocked =
-							(interiorType == ArenaInteriorType::Equipment) ||
+						// 0000:50A9 (trigger.rs:319): Houses and Noble Houses are always locked day and night;
+						// Equipment, Mages Guild, and Temple are locked at night.
+						const bool isAlwaysLockedBuilding =
 							(interiorType == ArenaInteriorType::House) ||
+							(interiorType == ArenaInteriorType::Noble);
+						const bool isNightLockedBuilding =
+							(interiorType == ArenaInteriorType::Equipment) ||
 							(interiorType == ArenaInteriorType::MagesGuild) ||
-							(interiorType == ArenaInteriorType::Noble) ||
 							(interiorType == ArenaInteriorType::Temple);
 						const WorldInt3 transitionWorldVoxel = VoxelUtils::coordToWorldVoxel(voxelHit.voxelCoord);
 
 						int lockLevel = 0;
-						if (isNight && canEntranceBeLocked)
+						if (isAlwaysLockedBuilding || (isNight && isNightLockedBuilding))
 						{
 							const OriginalInt2 transitionOriginalVoxel = VoxelUtils::worldVoxelToOriginalVoxelMapTypeAware(transitionWorldVoxel.getXZ(), mapType);
 							lockLevel = ArenaLevelUtils::getDoorVoxelLockLevel(transitionOriginalVoxel.x, transitionOriginalVoxel.y, arenaRandom);
 						}
 
 						const bool isLocked = lockLevel > 0;
+
+						// 0000:414E (trigger.rs:333): armed Open spell unlocks locked city doors before lockpick/locked message.
+						if (isLocked && (player.effectsState.openSpellPower > 0))
+						{
+							const int power = player.effectsState.openSpellPower;
+							game.player.effectsState.clearArmedDoorSpells();
+							const bool opened = (power >= 2000) || (static_cast<int>(arenaRandom.next(100)) <= (power + ((player.level - 1 - lockLevel) * 5)));
+							if (opened)
+							{
+								game.audioManager.playSoundOneShot(ArenaSoundName::Lock);
+								MapLogic::handleMapTransition(game, hit, transitionDef);
+								return;
+							}
+							GameWorldUI::setActionText("The Open spell failed.");
+							return;
+						}
 
 						bool isQueuingMapTransition = false;
 						if (interactionType == GameWorldInteractionType::Default)
@@ -425,11 +626,30 @@ namespace PlayerLogic
 
 							if (isLocked)
 							{
-								const bool isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom);
+								// 2542:028F / 0000:3F6E (trigger.rs:353-372): PICK_FAILED forces odds = 50 on retry;
+								// guards are called only if d100 < (100 - odds).
+								int odds = 50;
+								bool isLockpickingSuccessful = false;
+								if (!gameState.hasFailedLockpick(transitionWorldVoxel))
+								{
+									isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom, &odds);
+									if (!isLockpickingSuccessful)
+									{
+										gameState.recordFailedLockpick(transitionWorldVoxel);
+									}
+								}
+
 								if (!isLockpickingSuccessful)
 								{
-									GameWorldUI::setActionText(exeData.thieving.thievingFailure.c_str());
-									gameState.queueCityGuardEncounter(game, false);
+									const int caughtBelow = std::clamp(100 - odds, 0, 100);
+									if (arenaRandom.next(100) < caughtBelow)
+									{
+										gameState.queueCityGuardEncounter(game, false);
+									}
+									else
+									{
+										GameWorldUI::setActionText(exeData.thieving.thievingFailure.c_str());
+									}
 									return;
 								}
 
@@ -505,12 +725,89 @@ namespace PlayerLogic
 							}
 						}
 
-						if (!isApplyingDoorKeyToLock && interactionType == GameWorldInteractionType::Thieving)
+						Player &livingPlayer = game.player;
+						bool handledByOpenSpell = false;
+						if ((livingPlayer.effectsState.openSpellPower > 0) && isDoorClosed && (lockLevel > 0) && !hasDoorBeenUnlocked)
 						{
+							handledByOpenSpell = true;
+							const int power = livingPlayer.effectsState.openSpellPower;
+							const int casterLevel = livingPlayer.effectsState.openSpellLevel;
+							const bool sureOpen = (power >= 0x7D0) && (lockLevel <= 0x19);
+							const int chance = ((casterLevel - lockLevel) * 5) + power;
+							const bool opens = sureOpen || ((arenaRandom.next() % 100) <= chance);
+							livingPlayer.effectsState.clearArmedDoorSpells();
+							if (opens)
+							{
+								canDoorBeOpened = true;
+								isLockpickingSuccessful = true;
+								GameWorldUI::setActionText("The door opens.");
+							}
+							else
+							{
+								GameWorldUI::setActionText("The spell failed.");
+								if (interactionType != GameWorldInteractionType::Default)
+								{
+									GameWorldUI::setInteractionType(GameWorldInteractionType::Default);
+								}
+								return;
+							}
+						}
+
+						if (!handledByOpenSpell && !isApplyingDoorKeyToLock && interactionType == GameWorldInteractionType::Thieving)
+						{
+							// 2542:028F (click.rs:470-484): PICK_FAILED prevents retrying the same locked dungeon door.
+							const WorldInt3 doorWorldVoxel = VoxelUtils::coordToWorldVoxel(voxelHit.voxelCoord);
 							isAttemptingLockpick = true;
-							isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom, nullptr);
+							if (gameState.hasFailedLockpick(doorWorldVoxel))
+							{
+								isLockpickingSuccessful = false;
+							}
+							else
+							{
+								isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom, nullptr);
+								if (!isLockpickingSuccessful)
+								{
+									gameState.recordFailedLockpick(doorWorldVoxel);
+								}
+							}
 							canDoorBeOpened = isLockpickingSuccessful;
 						}
+					}
+				}
+
+				Player &livingPlayer = game.player;
+				if ((livingPlayer.effectsState.lockSpellLevel > 0) && isDoorClosed)
+				{
+					const bool alreadyLocked = (lockLevel > 0) && !hasDoorBeenUnlocked;
+					if (alreadyLocked)
+					{
+						GameWorldUI::setActionText("The door is already locked.");
+					}
+					else
+					{
+						if (hasDoorBeenUnlocked)
+						{
+							voxelChunk.triggerInsts.erase(voxelChunk.triggerInsts.begin() + triggerInstIndex);
+						}
+
+						VoxelLockDefID lockDefID;
+						if (voxelChunk.tryGetLockDefID(voxel.x, voxel.y, voxel.z, &lockDefID))
+						{
+							LockDefinition &lockDef = voxelChunk.lockDefs[lockDefID];
+							lockDef.lockLevel = std::max(lockDef.lockLevel, livingPlayer.effectsState.lockSpellLevel);
+						}
+						else
+						{
+							LockDefinition lockDef;
+							lockDef.init(voxel.x, voxel.y, voxel.z, livingPlayer.effectsState.lockSpellLevel);
+							const VoxelLockDefID newLockDefID = voxelChunk.addLockDef(std::move(lockDef));
+							voxelChunk.addLockDefPosition(newLockDefID, voxel);
+						}
+
+						livingPlayer.effectsState.clearArmedDoorSpells();
+						game.audioManager.playSoundOneShot(ArenaSoundName::Lock);
+						GameWorldUI::setActionText("Locked.");
+						return;
 					}
 				}
 
@@ -706,7 +1003,7 @@ namespace PlayerLogic
 
 						if (itemDefType == ItemEntityDefinitionType::Key)
 						{
-							const VoxelChunk &voxelChunk = voxelChunkManager.getChunkAtPosition(entityChunkPos);
+							VoxelChunk &voxelChunk = game.sceneManager.voxelChunkManager.getChunkAtPosition(entityChunkPos);
 
 							VoxelTriggerDefID triggerDefID;
 							if (voxelChunk.tryGetTriggerDefID(entityVoxel.x, entityVoxel.y, entityVoxel.z, &triggerDefID))
@@ -717,6 +1014,8 @@ namespace PlayerLogic
 									const VoxelTriggerKeyDefinition &triggerKeyDef = triggerDef.key;
 									const int keyID = triggerKeyDef.keyID;
 									player.addToKeyInventory(keyID);
+									voxelChunk.triggerDefIndices.erase(entityVoxel);
+									game.gameState.recordActiveLevelRemovedKey(CoordInt3(entityChunkPos, entityVoxel));
 
 									// Destroy entity after popup to avoid using freed transform buffer ID in RenderEntityManager draw calls due to skipping scene simulation.
 									const auto callback = [&entityChunkManager, entityChunkPos, entityInstID]()
@@ -730,9 +1029,21 @@ namespace PlayerLogic
 						}
 						else if (itemDefType == ItemEntityDefinitionType::QuestItem)
 						{
+							if (GameWorldUI::tryTakeQuestFlat(game, entityInstID))
+							{
+								entityChunkManager.queueEntityDestroy(entityInstID, &entityChunkPos);
+								break;
+							}
+
+							if (GameWorldUI::keepsStaffFlat(game))
+							{
+								break;
+							}
+
 							AudioManager &audioManager = game.audioManager;
 							audioManager.playSoundOneShot(ArenaSoundName::Fanfare2);
 							DebugLogFormat("Picked up quest item (entity %d).", entityInstID);
+							game.gameState.recordActiveLevelTakenQuestItem(VoxelUtils::coordToWorldVoxel(CoordInt3(entityChunkPos, entityVoxel)));
 							entityChunkManager.queueEntityDestroy(entityInstID, &entityChunkPos);
 						}
 					}
@@ -765,10 +1076,42 @@ namespace PlayerLogic
 						}
 					}
 
+					// 0000:414E / 292B:0743 (talk.rs:1374): armed Open spell or Skeleton Key (2000) unlocks locked chests.
+					if (!isContainerInventoryAccessible && entityInst.canBeLocked() && (player.effectsState.openSpellPower > 0))
+					{
+						EntityLockState &lockState = entityChunkManager.lockStates.get(entityInst.lockStateID);
+						const int power = player.effectsState.openSpellPower;
+						game.player.effectsState.clearArmedDoorSpells();
+						const bool opened = (power >= 2000) || (static_cast<int>(arenaRandom.next(100)) <= (power + ((player.level - 1 - lockLevel) * 5)));
+						if (opened)
+						{
+							lockState.isLocked = false;
+							const EntityAnimationDefinition &entityAnimDef = entityDef.animDef;
+							const std::optional<int> unlockedAnimStateIndex = entityAnimDef.findStateIndex(EntityAnimationUtils::STATE_UNLOCKED.c_str());
+							if (unlockedAnimStateIndex.has_value())
+							{
+								entityChunkManager.animInsts.get(entityInst.animInstID).setStateIndex(*unlockedAnimStateIndex);
+							}
+							game.audioManager.playSoundOneShot(ArenaSoundName::Lock, entityPosition);
+							GameWorldUI::setActionText("Unlocked.");
+						}
+						else
+						{
+							GameWorldUI::setActionText("The Open spell failed.");
+						}
+						break;
+					}
+
 					if (interactionType == GameWorldInteractionType::Default)
 					{
 						if (isContainerInventoryAccessible)
 						{
+							if (GameWorldUI::tryTakeQuestFlat(game, entityInstID))
+							{
+								entityChunkManager.queueEntityDestroy(entityInstID, &entityChunkPos);
+								break;
+							}
+
 							ItemInventory &containerItemInventory = entityChunkManager.itemInventories.get(entityInst.itemInventoryInstID);
 							constexpr bool destroyEntityIfEmpty = true; // Always for piles/chests.
 							GameWorldUiController::onContainerInventoryOpened(game, entityInstID, containerItemInventory, destroyEntityIfEmpty);
@@ -790,7 +1133,17 @@ namespace PlayerLogic
 							const bool canAttemptLockpicking = lockState.isLocked;
 							if (canAttemptLockpicking)
 							{
-								const bool isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom);
+								// 292B:0743 (talk.rs:1400): PICK_FAILED prevents retrying the same locked chest.
+								const WorldInt3 chestWorldVoxel = VoxelUtils::pointToVoxel(entityPosition, ceilingScale);
+								bool isLockpickingSuccessful = false;
+								if (!gameState.hasFailedLockpick(chestWorldVoxel))
+								{
+									isLockpickingSuccessful = ArenaPlayerUtils::attemptThieving(lockLevel, charClassDef.thievingDivisor, player.level, player.primaryAttributes, arenaRandom);
+									if (!isLockpickingSuccessful)
+									{
+										gameState.recordFailedLockpick(chestWorldVoxel);
+									}
+								}
 								if (isLockpickingSuccessful)
 								{
 									lockState.isLocked = false;
@@ -848,6 +1201,18 @@ namespace PlayerLogic
 					else
 					{
 						GameWorldUI::setInteractionType(GameWorldInteractionType::Default);
+					}
+				}
+
+				break;
+			}
+			case EntityDefinitionType::Decoration:
+			{
+				if (passesLootDistanceTest && canPlayerMoveAndTurn && (interactionType == GameWorldInteractionType::Default))
+				{
+					if (GameWorldUI::tryTakeQuestFlat(game, entityInstID))
+					{
+						entityChunkManager.queueEntityDestroy(entityInstID, &entityChunkPos);
 					}
 				}
 
@@ -1111,18 +1476,58 @@ bool PlayerLogic::tryGetMeleeSwingDirectionFromMouseDelta(Int2 mouseDelta, Int2 
 
 void PlayerLogic::handleAttack(Game &game, Int2 mouseDelta)
 {
+	Player &player = game.player;
 	if (!game.canPlayerMoveAndTurn())
 	{
+		player.pendingMeleeHit = false;
 		return;
 	}
 
-	Player &player = game.player;
 	WeaponAnimationInstance &weaponAnimInst = player.weaponAnimInst;
 	const WeaponAnimationLibrary &weaponAnimLibrary = WeaponAnimationLibrary::getInstance();
 	const WeaponAnimationDefinitionID weaponAnimDefID = player.getEquippedWeaponAnimationDefID();
 	const WeaponAnimationDefinition &weaponAnimDef = weaponAnimLibrary.getDefinition(weaponAnimDefID);
 	const WeaponAnimationDefinitionState &weaponAnimDefState = weaponAnimDef.states[weaponAnimInst.currentStateIndex];
-	if (!WeaponAnimationUtils::isIdle(weaponAnimDefState))
+
+	const bool isWeaponIdle = WeaponAnimationUtils::isIdle(weaponAnimDefState);
+	if (player.pendingMeleeHit)
+	{
+		// 0000:3988 (weapon.rs:309): melee strike lands on frame 4 (final phase of the 5-frame swing), not frame 0.
+		const bool isSwingImpactFrame = isWeaponIdle || (weaponAnimInst.progressPercent >= 0.70);
+		if (isSwingImpactFrame)
+		{
+			player.pendingMeleeHit = false;
+
+			GameState &gameState = game.gameState;
+			const double ceilingScale = gameState.getActiveCeilingScale();
+			SceneManager &sceneManager = game.sceneManager;
+			constexpr double playerMeleeSwingRange = PlayerConstants::MELEE_HIT_RANGE;
+			constexpr double playerHitSearchRadius = PlayerConstants::MELEE_HIT_SEARCH_RADIUS;
+			constexpr double playerHalfHeight = PlayerConstants::TOP_OF_HEAD_HEIGHT / 2.0;
+			const WorldDouble3 hitSearchCenterPoint = player.getFeetPosition() + WorldDouble3(0.0, playerHalfHeight, 0.0) + (player.forward * playerMeleeSwingRange);
+
+			CombatHitSearchResult hitSearchResult;
+			CombatLogic::getHitSearchResult(hitSearchCenterPoint, playerHitSearchRadius, ceilingScale, sceneManager.voxelChunkManager, sceneManager.entityChunkManager, &hitSearchResult);
+
+			if (hitSearchResult.entityCount > 0)
+			{
+				for (const EntityInstanceID hitEntityInstID : hitSearchResult.getEntities())
+				{
+					constexpr EntityInstanceID sourceEntityInstID = -1;
+					gameState.addCombatEntityResult(hitEntityInstID, CombatResultSourceType::PlayerMeleeAttack, sourceEntityInstID);
+				}
+			}
+			else
+			{
+				for (const WorldInt3 hitWorldVoxel : hitSearchResult.getVoxels())
+				{
+					gameState.addCombatVoxelResult(hitWorldVoxel, CombatResultSourceType::PlayerMeleeAttack);
+				}
+			}
+		}
+	}
+
+	if (!isWeaponIdle)
 	{
 		return;
 	}
@@ -1155,8 +1560,6 @@ void PlayerLogic::handleAttack(Game &game, Int2 mouseDelta)
 		isEquippedWeaponRanged = weaponItemDef.isRanged;
 	}
 
-	constexpr double playerMeleeSwingRange = PlayerConstants::MELEE_HIT_RANGE;
-	constexpr double playerHitSearchRadius = PlayerConstants::MELEE_HIT_SEARCH_RADIUS;
 	constexpr double playerHalfHeight = PlayerConstants::TOP_OF_HEAD_HEIGHT / 2.0;
 	const WorldDouble3 playerFeetPosition = player.getFeetPosition();
 
@@ -1190,21 +1593,7 @@ void PlayerLogic::handleAttack(Game &game, Int2 mouseDelta)
 			newStateIndex = PlayerLogic::getMeleeAnimDirectionStateIndex(weaponAnimDef, meleeSwingDirection);
 			nextStateIndex = weaponAnimIdleStateIndex;
 			sfxFilename = ArenaSoundName::Swish;
-
-			const WorldDouble3 hitSearchCenterPoint = playerFeetPosition + WorldDouble3(0.0, playerHalfHeight, 0.0) + (player.forward * playerMeleeSwingRange);
-			CombatHitSearchResult hitSearchResult;
-			CombatLogic::getHitSearchResult(hitSearchCenterPoint, playerHitSearchRadius, ceilingScale, voxelChunkManager, entityChunkManager, &hitSearchResult);
-
-			for (const WorldInt3 hitWorldVoxel : hitSearchResult.getVoxels())
-			{
-				gameState.addCombatVoxelResult(hitWorldVoxel, CombatResultSourceType::PlayerMeleeAttack);
-			}
-
-			for (const EntityInstanceID hitEntityInstID : hitSearchResult.getEntities())
-			{
-				constexpr EntityInstanceID sourceEntityInstID = -1;
-				gameState.addCombatEntityResult(hitEntityInstID, CombatResultSourceType::PlayerMeleeAttack, sourceEntityInstID);
-			}
+			player.pendingMeleeHit = true;
 		}
 	}
 	else
@@ -1242,7 +1631,29 @@ void PlayerLogic::handleAttack(Game &game, Int2 mouseDelta)
 			nextStateIndex = weaponAnimIdleStateIndex;
 			sfxFilename = ArenaSoundName::ArrowFire;
 
-			const EntityInitInfo bowProjectileEntityInitInfo = CombatLogic::getBowProjectileEntityInitInfo(player.getEyePosition(), projectileDirection);
+			int bowDamage = 3 + game.random.next(8);
+			int bowMaterialIndex = -1;
+			bool bowIsMagic = false;
+			bool bowIsArtifact = false;
+			if (equippedItemDefID >= 0)
+			{
+				const ItemDefinition &bowItemDef = ItemLibrary::getInstance().getDefinition(equippedItemDefID);
+				if (bowItemDef.type == ItemType::Weapon)
+				{
+					const WeaponItemDefinition &bowDef = bowItemDef.weapon;
+					const int span = std::max(bowDef.damageMax - bowDef.damageMin + 1, 1);
+					bowDamage = std::max(1, bowDef.damageMin + game.random.next(span));
+					if ((bowDef.materialDefID >= 0) && (bowDef.materialDefID < 8))
+					{
+						bowMaterialIndex = bowDef.materialDefID;
+					}
+					bowIsMagic = (bowDef.materialDefID >= 0) || (bowDef.enchantAttribute >= 0) || (bowDef.enchantSpell >= 0) || bowItemDef.isArtifact;
+					bowIsArtifact = bowItemDef.isArtifact;
+				}
+			}
+
+			const EntityInitInfo bowProjectileEntityInitInfo = CombatLogic::getBowProjectileEntityInitInfo(
+				player.getEyePosition(), projectileDirection, bowDamage, bowMaterialIndex, bowIsMagic, bowIsArtifact);
 			gameState.queueEntityInstantiate(bowProjectileEntityInitInfo);
 		}
 	}
@@ -1269,6 +1680,14 @@ void PlayerLogic::handleScreenToWorldInteraction(Game &game, Int2 nativePoint, b
 	const double ceilingScale = gameState.getActiveCeilingScale();
 
 	const Player &player = game.player;
+	if (!isPrimaryInteraction && ((player.effectsState.wallSpellCharges != 0) || (player.effectsState.floorSpellCharges != 0)))
+	{
+		game.player.effectsState.wallSpellCharges = 0;
+		game.player.effectsState.floorSpellCharges = 0;
+		GameWorldUI::setActionText("The spell was cancelled.");
+		return;
+	}
+
 	const Double3 &cameraDirection = player.forward;
 	const CoordDouble3 rayStart = player.getEyeCoord();
 	const Double3 rayDirection = GameWorldUiModel::screenToWorldRayDirection(game, nativePoint);

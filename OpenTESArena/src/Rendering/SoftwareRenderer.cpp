@@ -3385,27 +3385,49 @@ namespace
 
 						if constexpr (requiresPerPixelLightIntensity)
 						{
-							for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
+							if constexpr (fragmentShaderType == FragmentShaderType::OpaqueScreenSpaceAnimation)
 							{
-								lightIntensitySum[i] = g_ambientPercent;
-							}
-
-							// @todo don't cross light bin boundary, currently very hard to simdify due to variable light count
-
-							for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
-							{
-								const LightBin &lightBin = g_lightBins.get(lightBinX[i], lightBinY[yUnrollIndex]);
-								for (int lightIndex = 0; lightIndex < lightBin.lightCount; lightIndex++)
+								// Screen-space water/lava textures use uniform brightness so the player's darkness radius does not creep over water while swimming.
+								for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
 								{
-									const int lightBinLightIndex = lightBin.lightIndices[lightIndex];
-									const SoftwareLight &light = g_visibleLights[lightBinLightIndex];
-									double lightIntensity = 0.0;
-									GetWorldSpaceLightIntensityValue(shaderWorldSpacePointX[i], shaderWorldSpacePointY[i], shaderWorldSpacePointZ[i], light, &lightIntensity);
-									lightIntensitySum[i] += lightIntensity;
-									if (lightIntensitySum[i] >= 1.0)
+									lightIntensitySum[i] = 1.0;
+								}
+							}
+							else
+							{
+								for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
+								{
+									lightIntensitySum[i] = g_ambientPercent;
+								}
+
+								// @todo don't cross light bin boundary, currently very hard to simdify due to variable light count
+
+								for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
+								{
+									const LightBin &lightBin = g_lightBins.get(lightBinX[i], lightBinY[yUnrollIndex]);
+									for (int lightIndex = 0; lightIndex < lightBin.lightCount; lightIndex++)
 									{
-										lightIntensitySum[i] = 1.0;
-										break;
+										const int lightBinLightIndex = lightBin.lightIndices[lightIndex];
+										const SoftwareLight &light = g_visibleLights[lightBinLightIndex];
+										double lightIntensity = 0.0;
+										GetWorldSpaceLightIntensityValue(shaderWorldSpacePointX[i], shaderWorldSpacePointY[i], shaderWorldSpacePointZ[i], light, &lightIntensity);
+										lightIntensitySum[i] += lightIntensity;
+										if (lightIntensitySum[i] >= 1.0)
+										{
+											lightIntensitySum[i] = 1.0;
+											break;
+										}
+									}
+								}
+
+								if constexpr (fragmentShaderType == FragmentShaderType::OpaqueScreenSpaceAnimationWithAlphaTestLayer)
+								{
+									for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
+									{
+										if (layerTexel[i] == ArenaRenderUtils::PALETTE_INDEX_TRANSPARENT)
+										{
+											lightIntensitySum[i] = 1.0;
+										}
 									}
 								}
 							}
@@ -3433,7 +3455,7 @@ namespace
 							lightLevel[i] = shaderLighting.lastLightLevel - lightLevelClamped[i];
 						}
 
-						if constexpr (requiresPerPixelLightIntensity)
+						if constexpr (requiresPerPixelLightIntensity && (fragmentShaderType != FragmentShaderType::OpaqueScreenSpaceAnimation))
 						{
 							bool shouldDither[TYPICAL_LOOP_UNROLL];
 
@@ -3445,6 +3467,14 @@ namespace
 
 							for (int i = 0; i < TYPICAL_LOOP_UNROLL; i++)
 							{
+								if constexpr (fragmentShaderType == FragmentShaderType::OpaqueScreenSpaceAnimationWithAlphaTestLayer)
+								{
+									if (layerTexel[i] == ArenaRenderUtils::PALETTE_INDEX_TRANSPARENT)
+									{
+										continue;
+									}
+								}
+
 								if (shouldDither[i])
 								{
 									lightLevel[i] = std::min(lightLevel[i] + 1, shaderLighting.lastLightLevel);

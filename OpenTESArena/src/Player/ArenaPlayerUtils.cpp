@@ -40,13 +40,14 @@ int ArenaPlayerUtils::rollHealthDice(int healthDie, Random &random)
 	return 1 + random.next(healthDie);
 }
 
-int ArenaPlayerUtils::calculateMaxHealthPoints(CharacterClassDefinitionID charClassDefID, Random &random)
+int ArenaPlayerUtils::calculateMaxHealthPoints(CharacterClassDefinitionID charClassDefID, int endurance, Random &random)
 {
 	const CharacterClassLibrary &charClassLibrary = CharacterClassLibrary::getInstance();
 	const CharacterClassDefinition &charClassDef = charClassLibrary.getDefinition(charClassDefID);
 	constexpr int baseHealthPoints = 25;
 	const int classHitDieRoll = ArenaPlayerUtils::rollHealthDice(charClassDef.healthDie, random);
-	const int totalHealthPoints = baseHealthPoints + classHitDieRoll;
+	const int hpMod = ArenaPlayerUtils::calculateBonusToHealth(endurance);
+	const int totalHealthPoints = baseHealthPoints + std::max(1, classHitDieRoll + hpMod);
 	return totalHealthPoints;
 }
 
@@ -65,12 +66,9 @@ int ArenaPlayerUtils::calculateMaxSpellPoints(CharacterClassDefinitionID charCla
 
 int ArenaPlayerUtils::calculateDamageBonus(int strength)
 {
-	if (strength <= 43)
-	{
-		return 0;
-	}
-
-	return (strength - 48) / 5;
+	// 1194:3621 (character.rs): (str256 - 128 + 6) / 13.
+	const int strength256 = ArenaStatUtils::scale100To256(strength);
+	return (strength256 - 128 + 6) / 13;
 }
 
 int ArenaPlayerUtils::calculateMaxWeight(int strength)
@@ -112,9 +110,9 @@ int ArenaPlayerUtils::calculateBonusToHit(int agility)
 
 int ArenaPlayerUtils::calculateBonusToHealth(int endurance)
 {
+	// 1194:3621 (character.rs): HP_MOD / HEAL_MOD = (end256 - 128 + 12) / 25, already in -4..+5.
 	const int endurance256Base = ArenaStatUtils::scale100To256(endurance);
-	const int result256Base = (endurance256Base - 128 + 12) / 25;
-	return ArenaStatUtils::scale256To100(result256Base);
+	return (endurance256Base - 128 + 12) / 25;
 }
 
 int ArenaPlayerUtils::calculateStartingGold(Random &random)
@@ -192,7 +190,7 @@ bool ArenaPlayerUtils::attemptThieving(int difficultyLevel, int thievingDivisor,
 	DebugAssert(difficultyLevel > 0);
 
 	const int attributesModifier = attributes.intelligence.maxValue + attributes.agility.maxValue;
-	const int ability = (((attributesModifier / thievingDivisor) * (playerLevel + 1)) / difficultyLevel);
+	const int ability = (((attributesModifier / thievingDivisor) * playerLevel) / difficultyLevel);
 	const int thievingChance = std::clamp(ability, 0, 100);
 
 	if (outThievingChance != nullptr)
@@ -268,7 +266,7 @@ int ArenaPlayerUtils::getSelfDamageFromDoorBashWithFists(Random &random)
 	return 1;
 }
 
-bool ArenaPlayerUtils::isDoorBashSuccessful(int damage, int lockLevel, const PrimaryAttributes &attributes, Random &random)
+bool ArenaPlayerUtils::isDoorBashSuccessful(int damage, int lockLevel, int currentStrength, Random &random)
 {
 	constexpr int minDamageRequired = ArenaPlayerUtils::DoorBashMinDamageRequired;
 	if (damage < minDamageRequired)
@@ -277,7 +275,7 @@ bool ArenaPlayerUtils::isDoorBashSuccessful(int damage, int lockLevel, const Pri
 	}
 
 	const int difficultyLevel = lockLevel * 5;
-	const int threshold = (ArenaStatUtils::scale100To256(attributes.strength.maxValue) * 100 >> 8) - difficultyLevel;
+	const int threshold = (ArenaStatUtils::scale100To256(std::max(currentStrength, 0)) * 100 >> 8) - difficultyLevel;
 	const int roll = random.next(100);
 	return threshold >= roll;
 }

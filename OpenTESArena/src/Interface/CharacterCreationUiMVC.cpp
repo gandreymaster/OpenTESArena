@@ -486,55 +486,44 @@ std::string ChooseRaceUiModel::getProvinceConfirmedFourthText(Game &game)
 
 int ChooseAttributesUiModel::rollClassic(int n, ArenaRandom &random)
 {
-	auto throwXdY = [&random](int x, int y)
-	{
-		int total = 0;
-		for (int i = 0; i < x; i++)
-		{
-			total += 1 + (random.next() % y);
-		}
-
-		return total;
-	};
-
+	// 1194:4892 (dice.rs): for n <= 8 returns 0..n-1; otherwise finds smallest m >= n divisible by 6 or 5
+	// (trying 6 first) and sums (m / d) rolls of 0..=d, rerolling totals > n. Result is 0..=n inclusive.
 	if (n <= 8)
 	{
 		return random.next() % n;
 	}
 
-	// Not fully understood but probably a normal distribution.
-	int test = n;
-	int x = 0, y = 0;
+	int m = n;
+	int count = 0;
+	int sides = 0;
 	while (true)
 	{
-		if (test % 6 == 0)
+		if ((m % 6) == 0)
 		{
-			x = test / 6;
-			y = 6;
+			count = m / 6;
+			sides = 7;
 			break;
 		}
-		else if (test % 5 == 0)
+		else if ((m % 5) == 0)
 		{
-			x = test / 5;
-			y = 5;
-			break;
-		}
-		else if (test % 4 == 0)
-		{
-			x = test / 4;
-			y = 4;
+			count = m / 5;
+			sides = 6;
 			break;
 		}
 		else
 		{
-			test++;
+			m++;
 		}
 	}
 
 	int value = 0;
 	do
 	{
-		value = throwXdY(x, y);
+		value = 0;
+		for (int i = 0; i < count; i++)
+		{
+			value += random.next() % sides;
+		}
 	} while (value > n);
 
 	return value;
@@ -557,8 +546,10 @@ std::string ChooseAttributesUiModel::getPlayerStamina(Game &game)
 std::string ChooseAttributesUiModel::getPlayerSpellPoints(Game &game)
 {
 	const CharacterCreationState &charCreationState = game.getCharacterCreationState();
+	const CharacterClassDefinition &charClassDef = CharacterClassLibrary::getInstance().getDefinition(charCreationState.charClassDefID);
 	const double maxSpellPoints = static_cast<double>(charCreationState.maxSpellPoints);
-	return CharacterSheetUiModel::getStatusValueCurrentAndMaxString(maxSpellPoints, maxSpellPoints);
+	const double currentSpellPoints = charClassDef.canRecoverSpellPoints ? maxSpellPoints : 0.0;
+	return CharacterSheetUiModel::getStatusValueCurrentAndMaxString(currentSpellPoints, maxSpellPoints);
 }
 
 std::string ChooseAttributesUiModel::getPlayerGold(Game &game)
@@ -572,10 +563,6 @@ std::string ChooseAttributesUiModel::getInitialText(Game &game)
 	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 	std::string text = exeData.charCreation.distributeClassPoints;
 	text = String::replace(text, '\r', '\n');
-
-	// @temp show not implemented for attributes
-	text += "\n\n(gameplay functionality not implemented)";
-
 	return text;
 }
 

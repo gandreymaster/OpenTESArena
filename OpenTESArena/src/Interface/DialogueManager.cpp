@@ -110,6 +110,8 @@ DialogueManager::DialogueManager()
 	this->game = nullptr;
 	this->entityInstID = -1;
 	this->dialogueGender = -1;
+	this->useArtifactInformantTavern = false;
+	this->activeQuestRecord = nullptr;
 }
 
 void DialogueManager::init(Game &game)
@@ -157,6 +159,8 @@ void DialogueManager::endDialogue()
 	this->entityInstID = -1;
 	this->dialogueGender = -1;
 	this->dialogueDirection = std::nullopt;
+	this->useArtifactInformantTavern = false;
+	this->activeQuestRecord = nullptr;
 }
 
 const EntityInstance &DialogueManager::getEntityInstance() const
@@ -260,6 +264,12 @@ std::string DialogueManager::getNearestTempleName() const
 	return GetBuildingNameAtWorldVoxel(*nearestWorldVoxel, voxelChunkManager);
 }
 
+std::string DialogueManager::getBuildingNameAtWorldVoxel(const WorldInt2 &worldVoxel) const
+{
+	const VoxelChunkManager &voxelChunkManager = this->game->sceneManager.voxelChunkManager;
+	return GetBuildingNameAtWorldVoxel(worldVoxel, voxelChunkManager);
+}
+
 int DialogueManager::getOathsEntryKey() const
 {
 	const GameState &gameState = this->game->gameState;
@@ -296,11 +306,13 @@ std::string DialogueManager::getSubstitutedText(const char *text, int maxCharsPe
 
 	std::string newText = text;
 	size_t index = newText.find('%');
-	while (index != std::string::npos)
+	int substitutionCount = 0;
+	constexpr int maxSubstitutions = 256;
+	while ((index != std::string::npos) && (substitutionCount < maxSubstitutions))
 	{
 		size_t indexChange = 1;
 
-		std::string_view token(newText.data() + index, std::min<int>(4, newText.size() - index));
+		std::string_view token(newText.data() + index, std::min<size_t>(4, newText.size() - index));
 		while (token.length() > 1)
 		{
 			const std::string tokenSlice(token);
@@ -316,7 +328,15 @@ std::string DialogueManager::getSubstitutedText(const char *text, int maxCharsPe
 				const DialogueFunction &substitutionFunction = mappingIter->second;
 				const std::string replacementString = substitutionFunction(*this->game);
 				newText.replace(index, substitutionTokenLength, replacementString);
-				indexChange = substitutionTokenLength;
+				substitutionCount++;
+				if ((replacementString.find('%') != std::string::npos) && (replacementString != tokenSlice))
+				{
+					indexChange = 0;
+				}
+				else
+				{
+					indexChange = replacementString.size();
+				}
 				break;
 			}
 
