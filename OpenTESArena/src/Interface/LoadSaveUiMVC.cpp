@@ -21,10 +21,7 @@ void LoadSaveUiEntry::init(const std::string &text)
 
 std::string LoadSaveUiModel::getSavesPath(Game &game)
 {
-	const std::string &arenaSavesPath = game.options.getMisc_ArenaSavesPath();
-	const bool savesPathIsRelative = Path::isRelative(arenaSavesPath.c_str());
-	const std::string path = (savesPathIsRelative ? Platform::getBasePath() : "") + arenaSavesPath;
-	return String::addTrailingSlashIfMissing(path);
+	return SaveManager::getSavesDirectory(game);
 }
 
 std::vector<LoadSaveUiEntry> LoadSaveUiModel::getSaveEntries(Game &game)

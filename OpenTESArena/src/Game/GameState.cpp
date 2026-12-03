@@ -299,6 +299,14 @@ LevelStateKey::LevelStateKey()
 	this->locationIndex = -1;
 	this->isFinalDungeon = false;
 	this->levelIndex = -1;
+	this->mapType = static_cast<MapType>(-1);
+	this->interiorType = static_cast<ArenaInteriorType>(-1);
+	this->interiorIdentityHash = 0;
+}
+
+bool LevelStateKey::isLegacyWildcard() const
+{
+	return this->mapType == static_cast<MapType>(-1);
 }
 
 bool LevelStateKey::operator==(const LevelStateKey &other) const
@@ -306,7 +314,10 @@ bool LevelStateKey::operator==(const LevelStateKey &other) const
 	return (this->provinceDefID == other.provinceDefID) &&
 		(this->locationIndex == other.locationIndex) &&
 		(this->isFinalDungeon == other.isFinalDungeon) &&
-		(this->levelIndex == other.levelIndex);
+		(this->levelIndex == other.levelIndex) &&
+		(this->mapType == other.mapType) &&
+		(this->interiorType == other.interiorType) &&
+		(this->interiorIdentityHash == other.interiorIdentityHash);
 }
 
 PendingLoadedGameState::PendingLoadedGameState()
@@ -327,6 +338,7 @@ void PendingLoadedGameState::clear()
 	this->automapDirections.clear();
 	this->automapNotes.clear();
 	this->fogChunks.clear();
+	this->failedLockpickVoxels.clear();
 }
 
 GameState::WorldMapLocationIDs::WorldMapLocationIDs(ProvinceDefinitionID provinceDefID, int locationID)
@@ -400,6 +412,7 @@ void GameState::clearSession()
 	this->automapNoteEntries.clear();
 	this->levelStates.clear();
 	this->shopVisits.clear();
+	this->failedLockpickVoxels.clear();
 	this->pendingLoadedState.clear();
 	SpellCast::clearPendingAim();
 	GameWorldUI::clearSessionState();
@@ -612,20 +625,80 @@ void GameState::clearPendingRiddleTrigger()
 	this->pendingRiddleCoord = std::nullopt;
 }
 
+namespace
+{
+	uint32_t HashFnv1aBytes(uint32_t h, const void *data, size_t size)
+	{
+		const uint8_t *bytes = static_cast<const uint8_t*>(data);
+		for (size_t i = 0; i < size; i++)
+		{
+			h ^= bytes[i];
+			h *= 16777619u;
+		}
+		return h;
+	}
+
+	uint32_t ComputeInteriorIdentityHash(const MapDefinitionInterior &interiorDef)
+	{
+		uint32_t h = 2166136261u;
+		const MapGenerationInteriorInfo &genInfo = interiorDef.savedGenInfo;
+		const int32_t genType = static_cast<int32_t>(genInfo.type);
+		h = HashFnv1aBytes(h, &genType, sizeof(genType));
+		if (genInfo.type == MapGenerationInteriorType::Prefab)
+		{
+			const std::string upperMif = String::toUppercase(genInfo.prefab.mifName);
+			h = HashFnv1aBytes(h, upperMif.data(), upperMif.size());
+			const uint8_t hasDoor = genInfo.prefab.doorVoxelOffset.has_value() ? 1u : 0u;
+			h = HashFnv1aBytes(h, &hasDoor, sizeof(hasDoor));
+			if (genInfo.prefab.doorVoxelOffset.has_value())
+			{
+				const uint16_t doorOffset = *genInfo.prefab.doorVoxelOffset;
+				h = HashFnv1aBytes(h, &doorOffset, sizeof(doorOffset));
+			}
+		}
+		else
+		{
+			const uint32_t seed = genInfo.dungeon.dungeonDef.dungeonSeed;
+			const int32_t w = genInfo.dungeon.dungeonDef.widthChunkCount;
+			const int32_t d = genInfo.dungeon.dungeonDef.heightChunkCount;
+			const uint8_t isArt = genInfo.dungeon.isArtifactDungeon ? 1u : 0u;
+			h = HashFnv1aBytes(h, &seed, sizeof(seed));
+			h = HashFnv1aBytes(h, &w, sizeof(w));
+			h = HashFnv1aBytes(h, &d, sizeof(d));
+			h = HashFnv1aBytes(h, &isArt, sizeof(isArt));
+		}
+
+		return (h == 0u) ? 1u : h;
+	}
+
+	bool LegacyLevelStateKeyMatches(const LevelStateKey &legacyKey, const LevelStateKey &currentKey)
+	{
+		return legacyKey.isLegacyWildcard() &&
+			(currentKey.mapType == MapType::Interior) &&
+			(legacyKey.provinceDefID == currentKey.provinceDefID) &&
+			(legacyKey.locationIndex == currentKey.locationIndex) &&
+			(legacyKey.isFinalDungeon == currentKey.isFinalDungeon) &&
+			(legacyKey.levelIndex == currentKey.levelIndex);
+	}
+}
+
 bool GameState::tryMakeActiveLevelStateKey(LevelStateKey *outKey) const
 {
-	if (!this->isActiveMapValid() || (this->activeMapDef.getMapType() != MapType::Interior))
+	if (!this->isActiveMapValid())
 	{
 		return false;
 	}
 
 	const MapType mapType = this->activeMapDef.getMapType();
-	if (mapType == MapType::Wilderness || mapType == MapType::City)
+	if ((mapType == MapType::Wilderness) || (mapType == MapType::City))
 	{
 		outKey->provinceDefID = this->provinceDefID;
 		outKey->locationIndex = this->locationIndex;
 		outKey->isFinalDungeon = false;
 		outKey->levelIndex = -1;
+		outKey->mapType = mapType;
+		outKey->interiorType = static_cast<ArenaInteriorType>(-1);
+		outKey->interiorIdentityHash = 0u;
 		return true;
 	}
 
@@ -647,6 +720,9 @@ bool GameState::tryMakeActiveLevelStateKey(LevelStateKey *outKey) const
 	outKey->locationIndex = this->locationIndex;
 	outKey->isFinalDungeon = interiorDef.isFinalDungeon;
 	outKey->levelIndex = this->activeLevelIndex;
+	outKey->mapType = MapType::Interior;
+	outKey->interiorType = interiorType;
+	outKey->interiorIdentityHash = ComputeInteriorIdentityHash(interiorDef);
 	return true;
 }
 
@@ -666,6 +742,16 @@ LevelStateRecord *GameState::findOrAddActiveLevelState()
 		}
 	}
 
+	// Seamless migration for v1-v6 saves whose interior LevelStateKey had no mapType/identity hash.
+	for (LevelStateRecord &record : this->levelStates)
+	{
+		if (LegacyLevelStateKeyMatches(record.key, key))
+		{
+			record.key = key;
+			return &record;
+		}
+	}
+
 	LevelStateRecord newRecord;
 	newRecord.key = key;
 	this->levelStates.emplace_back(std::move(newRecord));
@@ -678,6 +764,11 @@ static void AppendUniqueWorldVoxel(std::vector<WorldInt3> &list, const WorldInt3
 	{
 		list.emplace_back(voxel);
 	}
+}
+
+static void RemoveWorldVoxel(std::vector<WorldInt3> &list, const WorldInt3 &voxel)
+{
+	list.erase(std::remove(list.begin(), list.end(), voxel), list.end());
 }
 
 void GameState::recordActiveLevelTrigger(const CoordInt3 &coord)
@@ -715,8 +806,42 @@ void GameState::recordActiveLevelClearedWall(const CoordInt3 &coord)
 	if (record != nullptr)
 	{
 		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		RemoveWorldVoxel(record->createdWalls, worldVoxel);
 		AppendUniqueWorldVoxel(record->clearedWalls, worldVoxel);
 		AppendUniqueWorldVoxel(record->unlockedLocks, worldVoxel);
+	}
+}
+
+void GameState::recordActiveLevelCreatedWall(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		RemoveWorldVoxel(record->clearedWalls, worldVoxel);
+		AppendUniqueWorldVoxel(record->createdWalls, worldVoxel);
+	}
+}
+
+void GameState::recordActiveLevelCreatedFloor(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		RemoveWorldVoxel(record->destroyedFloors, worldVoxel);
+		AppendUniqueWorldVoxel(record->createdFloors, worldVoxel);
+	}
+}
+
+void GameState::recordActiveLevelDestroyedFloor(const CoordInt3 &coord)
+{
+	LevelStateRecord *record = this->findOrAddActiveLevelState();
+	if (record != nullptr)
+	{
+		const WorldInt3 worldVoxel = VoxelUtils::coordToWorldVoxel(coord);
+		RemoveWorldVoxel(record->createdFloors, worldVoxel);
+		AppendUniqueWorldVoxel(record->destroyedFloors, worldVoxel);
 	}
 }
 
@@ -740,7 +865,8 @@ namespace
 
 		if (entityDef.type == EntityDefinitionType::Container)
 		{
-			return entityDef.container.type == ContainerEntityDefinitionType::Pile;
+			return (entityDef.container.type == ContainerEntityDefinitionType::Pile) ||
+				(entityDef.container.type == ContainerEntityDefinitionType::Holder);
 		}
 
 		if (entityDef.type == EntityDefinitionType::Item)
@@ -755,6 +881,57 @@ namespace
 	static bool EntityMatchesRemovedVoxel(const WorldInt3 &entityVoxel, const WorldInt3 &removedVoxel)
 	{
 		return (entityVoxel.x == removedVoxel.x) && (entityVoxel.z == removedVoxel.z);
+	}
+
+	static bool TryCopyLevelStateVoxelIds(const VoxelChunk &chunk, int searchY, ArenaVoxelType type,
+		VoxelShapeDefID *outShape, VoxelTextureDefID *outTexture, VoxelShadingDefID *outShading, VoxelTraitsDefID *outTraits)
+	{
+		if ((searchY < 0) || (searchY >= chunk.height))
+		{
+			return false;
+		}
+
+		for (WEInt z = 0; z < Chunk::DEPTH; z++)
+		{
+			for (SNInt x = 0; x < Chunk::WIDTH; x++)
+			{
+				const VoxelTraitsDefID traitsID = chunk.traitsDefIDs.get(x, searchY, z);
+				if (chunk.traitsDefs[traitsID].type != type)
+				{
+					continue;
+				}
+
+				*outShape = chunk.shapeDefIDs.get(x, searchY, z);
+				*outTexture = chunk.textureDefIDs.get(x, searchY, z);
+				*outShading = chunk.shadingDefIDs.get(x, searchY, z);
+				*outTraits = traitsID;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	static void MarkVoxelAndAdjacentDirty(VoxelChunk &chunk, const VoxelInt3 &v)
+	{
+		chunk.setFaceActivationDirty(v.x, v.y, v.z);
+		const VoxelInt3 adjacentVoxels[] =
+		{
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitX),
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitY),
+			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitZ),
+			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitZ)
+		};
+
+		for (const VoxelInt3 &adj : adjacentVoxels)
+		{
+			if (chunk.isValidVoxel(adj.x, adj.y, adj.z))
+			{
+				chunk.setFaceActivationDirty(adj.x, adj.y, adj.z);
+			}
+		}
 	}
 }
 
@@ -780,6 +957,11 @@ void GameState::recordPendingDestroyedEntities(Game &game)
 	for (const EntityInstanceID entityInstID : entityChunkManager.getPendingDestroyEntityIDs())
 	{
 		const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+		if (!entityInst.hasLevelPlacementVoxel)
+		{
+			continue;
+		}
+
 		const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
 		if (!ShouldPersistEntityRemoval(entityDef))
 		{
@@ -807,7 +989,24 @@ void GameState::snapshotActiveLevelRemovedEntities(const Game &game)
 	const EntityChunkManager &entityChunkManager = game.sceneManager.entityChunkManager;
 	for (const EntityInstance &entityInst : entityChunkManager.entities.values)
 	{
-		if (!entityInst.canBeKilledInCombat() || !entityChunkManager.isEntityInDeathState(entityInst.instanceID))
+		if (!entityInst.hasLevelPlacementVoxel || !entityInst.canBeKilledInCombat() ||
+			!entityChunkManager.isEntityInDeathState(entityInst.instanceID))
+		{
+			continue;
+		}
+
+		// Keep unlooted corpses with a carried dungeon key or remaining loot items intact across reloads.
+		if (entityInst.behaviorStateID >= 0)
+		{
+			const EntityBehaviorState &behaviorState = entityChunkManager.behaviorStates.get(entityInst.behaviorStateID);
+			if ((behaviorState.type == EntityBehaviorStateType::Enemy) && (behaviorState.enemy.carriedKeyID >= 0))
+			{
+				continue;
+			}
+		}
+
+		if ((entityInst.itemInventoryInstID >= 0) &&
+			(entityChunkManager.itemInventories.get(entityInst.itemInventoryInstID).getOccupiedSlotCount() > 0))
 		{
 			continue;
 		}
@@ -866,13 +1065,26 @@ void GameState::applyActiveLevelState(Game &game)
 		return;
 	}
 
-	const LevelStateRecord *foundRecord = nullptr;
-	for (const LevelStateRecord &record : this->levelStates)
+	LevelStateRecord *foundRecord = nullptr;
+	for (LevelStateRecord &record : this->levelStates)
 	{
 		if (record.key == key)
 		{
 			foundRecord = &record;
 			break;
+		}
+	}
+
+	if (foundRecord == nullptr)
+	{
+		for (LevelStateRecord &record : this->levelStates)
+		{
+			if (LegacyLevelStateKeyMatches(record.key, key))
+			{
+				record.key = key;
+				foundRecord = &record;
+				break;
+			}
 		}
 	}
 
@@ -909,18 +1121,48 @@ void GameState::applyActiveLevelState(Game &game)
 	{
 		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
 		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
-		if (chunk == nullptr)
+		if (chunk != nullptr)
 		{
-			continue;
+			chunk->lockDefIndices.erase(coord.voxel);
+			int existingIndex;
+			if (!chunk->tryGetTriggerInstIndex(coord.voxel.x, coord.voxel.y, coord.voxel.z, &existingIndex))
+			{
+				VoxelTriggerInstance inst;
+				inst.init(coord.voxel.x, coord.voxel.y, coord.voxel.z);
+				chunk->triggerInsts.emplace_back(std::move(inst));
+			}
 		}
 
-		chunk->lockDefIndices.erase(coord.voxel);
-		int existingIndex;
-		if (!chunk->tryGetTriggerInstIndex(coord.voxel.x, coord.voxel.y, coord.voxel.z, &existingIndex))
+		// Also unlock any locked container entity (chest) placed at this voxel.
+		const EntityChunk *entityChunk = entityChunkManager.findChunkAtPosition(coord.chunk);
+		if (entityChunk != nullptr)
 		{
-			VoxelTriggerInstance inst;
-			inst.init(coord.voxel.x, coord.voxel.y, coord.voxel.z);
-			chunk->triggerInsts.emplace_back(std::move(inst));
+			for (const EntityInstanceID entityInstID : entityChunk->entityIDs)
+			{
+				const EntityInstance &entityInst = entityChunkManager.entities.get(entityInstID);
+				if (!entityInst.canBeLocked() || !entityInst.hasLevelPlacementVoxel)
+				{
+					continue;
+				}
+
+				const WorldInt3 entityVoxel = entityChunkManager.getEntityRemovalVoxel(entityInst, ceilingScale);
+				if (!EntityMatchesRemovedVoxel(entityVoxel, worldVoxel))
+				{
+					continue;
+				}
+
+				EntityLockState &lockState = entityChunkManager.lockStates.get(entityInst.lockStateID);
+				if (lockState.isLocked)
+				{
+					lockState.isLocked = false;
+					const EntityDefinition &entityDef = entityChunkManager.getEntityDef(entityInst.defID);
+					const std::optional<int> unlockedAnimStateIndex = entityDef.animDef.findStateIndex(EntityAnimationUtils::STATE_UNLOCKED.c_str());
+					if (unlockedAnimStateIndex.has_value() && (entityInst.animInstID >= 0))
+					{
+						entityChunkManager.animInsts.get(entityInst.animInstID).setStateIndex(*unlockedAnimStateIndex);
+					}
+				}
+			}
 		}
 	}
 
@@ -949,27 +1191,98 @@ void GameState::applyActiveLevelState(Game &game)
 		chunk->buildingNameIndices.erase(v);
 		chunk->doorDefIndices.erase(v);
 		chunk->chasmDefIndices.erase(v);
-		chunk->setFaceActivationDirty(v.x, v.y, v.z);
-
-		const VoxelInt3 adjacentVoxels[] =
-		{
-			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitX),
-			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitX),
-			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitY),
-			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitY),
-			VoxelUtils::getVoxelWithOffset(v, VoxelInt3::UnitZ),
-			VoxelUtils::getVoxelWithOffset(v, -VoxelInt3::UnitZ)
-		};
-
-		for (const VoxelInt3 &adj : adjacentVoxels)
-		{
-			if (chunk->isValidVoxel(adj.x, adj.y, adj.z))
-			{
-				chunk->setFaceActivationDirty(adj.x, adj.y, adj.z);
-			}
-		}
+		MarkVoxelAndAdjacentDirty(*chunk, v);
 
 		anyVoxelChanged = true;
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->createdWalls)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		const VoxelInt3 &v = coord.voxel;
+		if (!chunk->isValidVoxel(v.x, v.y, v.z))
+		{
+			continue;
+		}
+
+		VoxelShapeDefID shape;
+		VoxelTextureDefID texture;
+		VoxelShadingDefID shading;
+		VoxelTraitsDefID traits;
+		if (TryCopyLevelStateVoxelIds(*chunk, 1, ArenaVoxelType::Wall, &shape, &texture, &shading, &traits))
+		{
+			chunk->setShapeDefID(v.x, v.y, v.z, shape);
+			chunk->setTextureDefID(v.x, v.y, v.z, texture);
+			chunk->setShadingDefID(v.x, v.y, v.z, shading);
+			chunk->setTraitsDefID(v.x, v.y, v.z, traits);
+			MarkVoxelAndAdjacentDirty(*chunk, v);
+			anyVoxelChanged = true;
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->createdFloors)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		const VoxelInt3 &v = coord.voxel;
+		if (!chunk->isValidVoxel(v.x, v.y, v.z))
+		{
+			continue;
+		}
+
+		VoxelShapeDefID shape;
+		VoxelTextureDefID texture;
+		VoxelShadingDefID shading;
+		VoxelTraitsDefID traits;
+		if (TryCopyLevelStateVoxelIds(*chunk, 0, ArenaVoxelType::Floor, &shape, &texture, &shading, &traits))
+		{
+			chunk->setShapeDefID(v.x, v.y, v.z, shape);
+			chunk->setTextureDefID(v.x, v.y, v.z, texture);
+			chunk->setShadingDefID(v.x, v.y, v.z, shading);
+			chunk->setTraitsDefID(v.x, v.y, v.z, traits);
+			chunk->chasmDefIndices.erase(v);
+			MarkVoxelAndAdjacentDirty(*chunk, v);
+			anyVoxelChanged = true;
+		}
+	}
+
+	for (const WorldInt3 &worldVoxel : foundRecord->destroyedFloors)
+	{
+		const CoordInt3 coord = VoxelUtils::worldVoxelToCoord(worldVoxel);
+		VoxelChunk *chunk = voxelChunkManager.findChunkAtPosition(coord.chunk);
+		if (chunk == nullptr)
+		{
+			continue;
+		}
+
+		const VoxelInt3 &v = coord.voxel;
+		if (!chunk->isValidVoxel(v.x, v.y, v.z))
+		{
+			continue;
+		}
+
+		const VoxelTraitsDefID voxelTraitsDefID = chunk->traitsDefIDs.get(v.x, v.y, v.z);
+		if (chunk->traitsDefs[voxelTraitsDefID].type == ArenaVoxelType::Floor)
+		{
+			chunk->setShapeDefID(v.x, v.y, v.z, chunk->floorReplacementShapeDefID);
+			chunk->setTextureDefID(v.x, v.y, v.z, chunk->floorReplacementTextureDefID);
+			chunk->setShadingDefID(v.x, v.y, v.z, chunk->floorReplacementShadingDefID);
+			chunk->setTraitsDefID(v.x, v.y, v.z, chunk->floorReplacementTraitsDefID);
+			chunk->chasmDefIndices[v] = chunk->floorReplacementChasmDefID;
+			MarkVoxelAndAdjacentDirty(*chunk, v);
+			anyVoxelChanged = true;
+		}
 	}
 
 	std::vector<std::pair<EntityInstanceID, ChunkInt2>> entitiesToDestroy;
@@ -1029,7 +1342,7 @@ void GameState::applyActiveLevelState(Game &game)
 	{
 		for (const EntityInstance &entityInst : entityChunkManager.entities.values)
 		{
-			if (entityInst.isQueuedForDestroy)
+			if (entityInst.isQueuedForDestroy || !entityInst.hasLevelPlacementVoxel)
 			{
 				continue;
 			}
@@ -1989,6 +2302,7 @@ void GameState::applyPendingSceneChange(Game &game, JPH::PhysicsSystem &physicsS
 	{
 		this->automapDirectionsDetailEntries = loadedState.automapDirections;
 		this->automapNoteEntries = loadedState.automapNotes;
+		this->failedLockpickVoxels = loadedState.failedLockpickVoxels;
 	}
 
 	const double tallPixelRatio = RendererUtils::getTallPixelRatio(options.getGraphics_TallPixelCorrection());

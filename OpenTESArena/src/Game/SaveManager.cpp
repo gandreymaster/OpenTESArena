@@ -1,11 +1,22 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "Game.h"
 #include "GameState.h"
@@ -22,6 +33,7 @@
 #include "../Sky/SkyUtils.h"
 #include "../Stats/CharacterClassLibrary.h"
 #include "../Stats/CharacterRaceLibrary.h"
+#include "../Time/ArenaDateUtils.h"
 #include "../Utilities/Platform.h"
 #include "../World/MapDefinition.h"
 #include "../World/MapType.h"
@@ -37,8 +49,100 @@
 namespace
 {
 	constexpr uint32_t SaveMagic = 0x4153544Fu; // "OTSA"
-	constexpr uint32_t SaveVersion = 6;
+	constexpr uint32_t SaveVersion = 7;
 	constexpr char SaveFilePrefix[] = "OTESA_SAVE.";
+
+	bool WriteFileAtomically(const std::string &targetPath, const void *data, size_t size)
+	{
+		const std::string tmpPath = targetPath + ".tmp";
+		{
+			std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+			if (!ofs.is_open())
+			{
+				return false;
+			}
+
+			if (size > 0)
+			{
+				ofs.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+			}
+			ofs.flush();
+			const bool writeGood = ofs.good();
+			ofs.close();
+			if (!writeGood || ofs.fail())
+			{
+				std::error_code removeEc;
+				std::filesystem::remove(std::filesystem::path(tmpPath), removeEc);
+				return false;
+			}
+		}
+
+#ifdef _WIN32
+		const std::wstring wTmp = std::filesystem::path(tmpPath).wstring();
+		const std::wstring wDst = std::filesystem::path(targetPath).wstring();
+		if (!MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			std::error_code removeEc;
+			std::filesystem::remove(std::filesystem::path(tmpPath), removeEc);
+			return false;
+		}
+		return true;
+#else
+		std::error_code ec;
+		std::filesystem::rename(std::filesystem::path(tmpPath), std::filesystem::path(targetPath), ec);
+		if (ec)
+		{
+			std::error_code removeEc;
+			std::filesystem::remove(std::filesystem::path(tmpPath), removeEc);
+			return false;
+		}
+		return true;
+#endif
+	}
+
+	bool IsValidItemType(ItemType type)
+	{
+		switch (type)
+		{
+		case ItemType::Accessory:
+		case ItemType::Armor:
+		case ItemType::Consumable:
+		case ItemType::Gold:
+		case ItemType::Misc:
+		case ItemType::Shield:
+		case ItemType::Trinket:
+		case ItemType::Weapon:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	bool IsValidArmorMaterialType(ArenaArmorMaterialType mat)
+	{
+		return (mat == ArenaArmorMaterialType::Plate) ||
+			(mat == ArenaArmorMaterialType::Chain) ||
+			(mat == ArenaArmorMaterialType::Leather);
+	}
+
+	bool IsValidWeatherType(ArenaWeatherType weather)
+	{
+		const int v = static_cast<int>(weather);
+		return (v >= static_cast<int>(ArenaWeatherType::Clear)) && (v <= static_cast<int>(ArenaWeatherType::SnowOvercast2));
+	}
+
+	bool SanitizeNonNegativeFinite(double &val)
+	{
+		if (!std::isfinite(val))
+		{
+			return false;
+		}
+		if (val < 0.0)
+		{
+			val = 0.0;
+		}
+		return true;
+	}
 
 	std::string MakeSlotFilePath(const std::string &savesDir, int slotIndex)
 	{
@@ -134,6 +238,11 @@ namespace
 		bool ok() const
 		{
 			return !this->failed;
+		}
+
+		bool atEnd() const
+		{
+			return !this->failed && (this->offset == this->size);
 		}
 
 		void setFailed()
@@ -340,6 +449,12 @@ namespace
 	{
 		ItemDefinition def;
 		const ItemType type = static_cast<ItemType>(r.readInt32());
+		if (!IsValidItemType(type))
+		{
+			r.setFailed();
+			return def;
+		}
+
 		def.init(type);
 		def.isStackable = r.readBool();
 		def.isEquippable = r.readBool();
@@ -348,6 +463,11 @@ namespace
 		{
 			ReadFixedChars(r, def.artifact.flavorText, sizeof(def.artifact.flavorText));
 			def.artifact.provinceCount = r.readInt32();
+			if ((def.artifact.provinceCount < 0) || (def.artifact.provinceCount > 8))
+			{
+				r.setFailed();
+				def.artifact.provinceCount = std::clamp(def.artifact.provinceCount, 0, 8);
+			}
 			for (int i = 0; i < 8; i++)
 			{
 				def.artifact.provinceDefIDs[i] = r.readInt32();
@@ -369,7 +489,9 @@ namespace
 			ReadFixedChars(r, def.armor.name, sizeof(def.armor.name));
 			def.armor.typeID = r.readInt32();
 			def.armor.weight = r.readDouble();
+			if (!SanitizeNonNegativeFinite(def.armor.weight)) { r.setFailed(); }
 			def.armor.materialType = static_cast<ArenaArmorMaterialType>(r.readInt32());
+			if (!IsValidArmorMaterialType(def.armor.materialType)) { r.setFailed(); }
 			def.armor.armorClass = r.readInt32();
 			def.armor.basePrice = r.readInt32();
 			def.armor.plateMaterialDefID = r.readInt32();
@@ -396,6 +518,7 @@ namespace
 			ReadFixedChars(r, def.shield.name, sizeof(def.shield.name));
 			def.shield.armorTypeID = r.readInt32();
 			def.shield.weight = r.readDouble();
+			if (!SanitizeNonNegativeFinite(def.shield.weight)) { r.setFailed(); }
 			def.shield.armorClass = r.readInt32();
 			def.shield.basePrice = r.readInt32();
 			def.shield.conditionCode = r.readUInt16();
@@ -415,6 +538,7 @@ namespace
 			ReadFixedChars(r, def.weapon.name, sizeof(def.weapon.name));
 			def.weapon.typeID = r.readInt32();
 			def.weapon.weight = r.readDouble();
+			if (!SanitizeNonNegativeFinite(def.weapon.weight)) { r.setFailed(); }
 			def.weapon.basePrice = r.readInt32();
 			def.weapon.damageMin = r.readInt32();
 			def.weapon.damageMax = r.readInt32();
@@ -429,6 +553,13 @@ namespace
 		}
 		return def;
 	}
+
+	struct ParsedItemInstance
+	{
+		ItemInstance item;
+		bool hasCustomDef = false;
+		ItemDefinition customDef;
+	};
 
 	void WriteItemInstance(BinaryWriter &w, const ItemInstance &item)
 	{
@@ -450,33 +581,39 @@ namespace
 		}
 	}
 
-	ItemInstance ReadItemInstance(BinaryReader &r, uint32_t saveVersion)
+	ParsedItemInstance ReadParsedItemInstance(BinaryReader &r, uint32_t saveVersion)
 	{
-		ItemInstance item;
-		item.defID = r.readInt32();
-		item.stackAmount = r.readInt32();
-		item.isEquipped = r.readBool();
-		item.identified = r.readBool();
-		item.condition = r.readUInt16();
-		item.maxCondition = r.readUInt16();
-		item.enchantmentBonusApplied = r.readInt32();
-		item.charges = r.readInt32();
+		ParsedItemInstance parsed;
+		parsed.item.defID = r.readInt32();
+		parsed.item.stackAmount = r.readInt32();
+		parsed.item.isEquipped = r.readBool();
+		parsed.item.identified = r.readBool();
+		parsed.item.condition = r.readUInt16();
+		parsed.item.maxCondition = r.readUInt16();
+		parsed.item.enchantmentBonusApplied = r.readInt32();
+		parsed.item.charges = r.readInt32();
 
-		ItemLibrary &itemLibrary = ItemLibrary::getInstance();
 		if (saveVersion >= 2)
 		{
-			const bool hasCustomDef = r.readBool();
-			if (hasCustomDef)
+			parsed.hasCustomDef = r.readBool();
+			if (parsed.hasCustomDef)
 			{
-				const ItemDefinition customDef = ReadItemDefinition(r);
-				if (r.ok())
-				{
-					item.defID = itemLibrary.findOrAddDefinition(customDef);
-				}
+				parsed.customDef = ReadItemDefinition(r);
 			}
 		}
 
-		if (item.isValid() && (item.defID >= itemLibrary.getCount()))
+		return parsed;
+	}
+
+	ItemInstance ResolveParsedItemInstance(const ParsedItemInstance &parsed, ItemLibrary &itemLibrary)
+	{
+		ItemInstance item = parsed.item;
+		if (parsed.hasCustomDef)
+		{
+			item.defID = itemLibrary.findOrAddDefinition(parsed.customDef);
+		}
+
+		if (item.isValid() && ((item.defID < 0) || (item.defID >= itemLibrary.getCount()) || (item.stackAmount <= 0)))
 		{
 			DebugLogWarningFormat("SaveManager: skipping invalid ItemDefinitionID %d (library count %d).", item.defID, itemLibrary.getCount());
 			item.clear();
@@ -651,6 +788,8 @@ namespace
 		{
 			w.writeInt32(e.diseaseAttributePenalty[i]);
 		}
+		// SaveVersion >= 7: tavern drinks consumed counter.
+		w.writeInt32(e.drinksConsumed);
 	}
 
 	void ReadEffectsState(BinaryReader &r, PlayerEffectsState &e, uint32_t version)
@@ -713,6 +852,50 @@ namespace
 				e.diseaseAttributePenalty[i] = r.readInt32();
 			}
 		}
+		if (version >= 7)
+		{
+			e.drinksConsumed = std::max(0, r.readInt32());
+		}
+
+		bool timersOk =
+			SanitizeNonNegativeFinite(e.diseaseSecondsRemaining) &&
+			SanitizeNonNegativeFinite(e.diseaseTickSeconds) &&
+			SanitizeNonNegativeFinite(e.paralysisSecondsRemaining) &&
+			SanitizeNonNegativeFinite(e.drunkPercent) &&
+			SanitizeNonNegativeFinite(e.poisonSecondsRemaining) &&
+			SanitizeNonNegativeFinite(e.poisonTickSeconds) &&
+			SanitizeNonNegativeFinite(e.curseSecondsRemaining) &&
+			SanitizeNonNegativeFinite(e.invisibleSeconds) &&
+			SanitizeNonNegativeFinite(e.invisibilityBreakSeconds) &&
+			SanitizeNonNegativeFinite(e.sanctuarySeconds) &&
+			SanitizeNonNegativeFinite(e.silenceSeconds) &&
+			SanitizeNonNegativeFinite(e.levitateSeconds) &&
+			SanitizeNonNegativeFinite(e.lightSeconds) &&
+			SanitizeNonNegativeFinite(e.spellAbsorbSeconds) &&
+			SanitizeNonNegativeFinite(e.reflectSeconds) &&
+			SanitizeNonNegativeFinite(e.resistSpellSeconds) &&
+			SanitizeNonNegativeFinite(e.regenPeriodSeconds) &&
+			SanitizeNonNegativeFinite(e.regenSecondsRemaining) &&
+			SanitizeNonNegativeFinite(e.regenTickSeconds);
+		for (int i = 0; i < 5; i++)
+		{
+			timersOk = timersOk && SanitizeNonNegativeFinite(e.resistSeconds[i]);
+			e.resistPercent[i] = std::clamp(e.resistPercent[i], 0, 100);
+		}
+		for (int i = 0; i < PrimaryAttributes::COUNT; i++)
+		{
+			timersOk = timersOk && SanitizeNonNegativeFinite(e.attributeSeconds[i]);
+		}
+		if (!timersOk)
+		{
+			r.setFailed();
+		}
+		if ((e.regenSecondsRemaining > 0.0) && (e.regenPeriodSeconds <= 0.0))
+		{
+			e.regenPeriodSeconds = 1.0;
+		}
+		e.spellAbsorb = std::max(0, e.spellAbsorb);
+		e.lightStrength = std::clamp(e.lightStrength, 0, 32);
 	}
 
 	void WriteWeatherDef(BinaryWriter &w, const WeatherDefinition &wd)
@@ -779,21 +962,61 @@ namespace
 			std::memcpy(raw.data() + entryOffset, slotName.data(), copyLen);
 		}
 
-		std::ofstream ofs(namesPath, std::ios::binary | std::ios::trunc);
-		if (!ofs.is_open())
+		return WriteFileAtomically(namesPath, raw.data(), raw.size());
+	}
+
+	std::string ReadFallbackDisplayNameFromSlotFile(const std::string &slotPath)
+	{
+		std::ifstream ifs(slotPath, std::ios::binary);
+		if (!ifs.is_open())
 		{
-			return false;
+			return std::string();
 		}
 
-		ofs.write(reinterpret_cast<const char*>(raw.data()), raw.size());
-		return ofs.good();
+		uint8_t header[128]{};
+		ifs.read(reinterpret_cast<char*>(header), sizeof(header));
+		const size_t bytesRead = static_cast<size_t>(ifs.gcount());
+		if (bytesRead < 12)
+		{
+			return std::string();
+		}
+
+		BinaryReader r(header, bytesRead);
+		const uint32_t magic = r.readUInt32();
+		const uint32_t version = r.readUInt32();
+		if (!r.ok() || (magic != SaveMagic) || (version == 0) || (version > SaveVersion))
+		{
+			return std::string();
+		}
+
+		std::string name = r.readString();
+		if (!r.ok() || name.empty())
+		{
+			return std::string();
+		}
+		if (name.size() > static_cast<size_t>(SaveManager::MaxSlotNameLength))
+		{
+			name.resize(SaveManager::MaxSlotNameLength);
+		}
+		return name;
 	}
 }
 
 bool SaveManager::canSaveHere(const Game &game)
 {
 	const GameState &gameState = game.gameState;
-	if (!gameState.isActiveMapValid())
+	if (!gameState.isActiveMapValid() || gameState.hasPendingSceneChange())
+	{
+		return false;
+	}
+
+	if (game.player.currentHealth <= 0.0)
+	{
+		return false;
+	}
+
+	// Disallow saving while occupying a boat so reloads never drop the player into deep water without their boat.
+	if (game.player.vehicleState.isInVehicle())
 	{
 		return false;
 	}
@@ -826,28 +1049,43 @@ std::vector<std::string> SaveManager::readSlotNames(const Game &game)
 	std::vector<std::string> result(SaveManager::SlotCount);
 	const std::string savesDir = SaveManager::getSavesDirectory(game);
 	const std::string namesPath = savesDir + LoadSaveUiModel::ArenaSaveNamesFilename;
-	if (!File::exists(namesPath.c_str()))
-	{
-		return result;
-	}
 
-	const auto names = ArenaSave::loadNAMES(savesDir);
-	if (names == nullptr)
+	std::unique_ptr<ArenaTypes::Names> names;
+	if (File::exists(namesPath.c_str()))
 	{
-		return result;
+		names = ArenaSave::loadNAMES(savesDir);
 	}
 
 	for (int i = 0; i < SaveManager::SlotCount; i++)
 	{
-		const ArenaTypes::Names::Entry &entry = names->entries[i];
-		const size_t maxLen = entry.name.size();
-		const char *begin = entry.name.data();
-		size_t len = 0;
-		while ((len < maxLen) && (begin[len] != '\0'))
+		const std::string slotPath = MakeSlotFilePath(savesDir, i);
+		if (!File::exists(slotPath.c_str()))
 		{
-			len++;
+			// Do not expose stale or classic DOS NAMES.DAT labels for slots that lack an OTESA_SAVE.0x file.
+			continue;
 		}
-		result[i].assign(begin, len);
+
+		if (names != nullptr)
+		{
+			const ArenaTypes::Names::Entry &entry = names->entries[i];
+			const size_t maxLen = entry.name.size();
+			const char *begin = entry.name.data();
+			size_t len = 0;
+			while ((len < maxLen) && (begin[len] != '\0'))
+			{
+				len++;
+			}
+			result[i].assign(begin, len);
+		}
+
+		// If NAMES.DAT is missing or blank for an existing save file, recover a visible fallback label.
+		const bool isBlank = std::all_of(result[i].begin(), result[i].end(),
+			[](unsigned char c) { return (c == ' ') || (c == '\t'); });
+		if (result[i].empty() || isBlank)
+		{
+			const std::string headerName = ReadFallbackDisplayNameFromSlotFile(slotPath);
+			result[i] = !headerName.empty() ? headerName : String::format("Save %d", i);
+		}
 	}
 
 	return result;
@@ -877,6 +1115,12 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 	if (!gameState.isActiveMapValid())
 	{
 		if (outError != nullptr) { *outError = "No active game to save."; }
+		return false;
+	}
+
+	if (!SaveManager::canSaveHere(game))
+	{
+		if (outError != nullptr) { *outError = "You cannot save here."; }
 		return false;
 	}
 
@@ -1121,7 +1365,12 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 		}
 	}
 
-	// 4. Automap directions, notes & fogOfWar of active loaded chunks
+	// Snapshot active floor/map automap & removed entities before serializing section 4/5.
+	game.gameState.snapshotActiveLevelAutomap(game);
+	LevelStateKey activeLevelKey;
+	const bool activeFogStoredInLevelStates = gameState.tryMakeActiveLevelStateKey(&activeLevelKey);
+
+	// 4. Automap directions, notes & fallback fogOfWar (skipped when already captured in section 5 levelStates)
 	w.writeUInt32(static_cast<uint32_t>(gameState.automapDirectionsDetailEntries.size()));
 	for (const DialogueDirectionsDetailEntry &entry : gameState.automapDirectionsDetailEntries)
 	{
@@ -1138,30 +1387,36 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 		w.writeBool(note.inGameWorld);
 	}
 
-	const VoxelChunkManager &voxelChunkManager = game.sceneManager.voxelChunkManager;
-	const int loadedChunkCount = voxelChunkManager.getChunkCount();
-	w.writeInt32(loadedChunkCount);
-	for (int ci = 0; ci < loadedChunkCount; ci++)
+	if (activeFogStoredInLevelStates)
 	{
-		const VoxelChunk &chunk = voxelChunkManager.getChunkAtIndex(ci);
-		const int width = chunk.fogOfWar.getWidth();
-		const int depth = chunk.fogOfWar.getHeight();
-		w.writeInt32(chunk.position.x);
-		w.writeInt32(chunk.position.y);
-		w.writeInt32(width);
-		w.writeInt32(depth);
-		for (int z = 0; z < depth; z++)
+		w.writeInt32(0);
+	}
+	else
+	{
+		const VoxelChunkManager &voxelChunkManager = game.sceneManager.voxelChunkManager;
+		const int loadedChunkCount = voxelChunkManager.getChunkCount();
+		w.writeInt32(loadedChunkCount);
+		for (int ci = 0; ci < loadedChunkCount; ci++)
 		{
-			for (int x = 0; x < width; x++)
+			const VoxelChunk &chunk = voxelChunkManager.getChunkAtIndex(ci);
+			const int width = chunk.fogOfWar.getWidth();
+			const int depth = chunk.fogOfWar.getHeight();
+			w.writeInt32(chunk.position.x);
+			w.writeInt32(chunk.position.y);
+			w.writeInt32(width);
+			w.writeInt32(depth);
+			for (int z = 0; z < depth; z++)
 			{
-				const double fog = std::clamp(chunk.fogOfWar.get(x, z), 0.0, 1.0);
-				w.writeUInt8(static_cast<uint8_t>(std::lround(fog * 255.0)));
+				for (int x = 0; x < width; x++)
+				{
+					const double fog = std::clamp(chunk.fogOfWar.get(x, z), 0.0, 1.0);
+					w.writeUInt8(static_cast<uint8_t>(std::lround(fog * 255.0)));
+				}
 			}
 		}
 	}
 
-	// 5. In-memory STATES (levelStates) — snapshot active floor fog/notes first.
-	game.gameState.snapshotActiveLevelAutomap(game);
+	// 5. In-memory STATES (levelStates)
 	w.writeUInt32(static_cast<uint32_t>(gameState.levelStates.size()));
 	for (const LevelStateRecord &rec : gameState.levelStates)
 	{
@@ -1169,6 +1424,10 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 		w.writeInt32(rec.key.locationIndex);
 		w.writeBool(rec.key.isFinalDungeon);
 		w.writeInt32(rec.key.levelIndex);
+		// SaveVersion >= 7: disambiguate map type and interior identity.
+		w.writeInt32(static_cast<int32_t>(rec.key.mapType));
+		w.writeInt32(static_cast<int32_t>(rec.key.interiorType));
+		w.writeUInt32(rec.key.interiorIdentityHash);
 
 		auto writeVoxelList = [&w](const std::vector<WorldInt3> &list)
 		{
@@ -1181,6 +1440,10 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 		writeVoxelList(rec.clearedWalls);
 		writeVoxelList(rec.takenQuestItems);
 		writeVoxelList(rec.removedGroundEntities);
+		// SaveVersion >= 7: terrain spell edits.
+		writeVoxelList(rec.createdWalls);
+		writeVoxelList(rec.createdFloors);
+		writeVoxelList(rec.destroyedFloors);
 
 		// Per-floor fogOfWar and automap notes (SaveVersion >= 3)
 		w.writeUInt32(static_cast<uint32_t>(rec.fogChunks.size()));
@@ -1232,22 +1495,20 @@ bool SaveManager::saveSlot(Game &game, int slotIndex, const std::string &slotNam
 		writeStockList(visit.guild);
 	}
 
-	const std::string slotPath = MakeSlotFilePath(savesDir, slotIndex);
-	std::ofstream ofs(slotPath, std::ios::binary | std::ios::trunc);
-	if (!ofs.is_open())
+	// 7. Failed lockpick attempts on active floor (SaveVersion >= 7)
+	w.writeUInt32(static_cast<uint32_t>(gameState.failedLockpickVoxels.size()));
+	for (const WorldInt3 &v : gameState.failedLockpickVoxels)
 	{
-		if (outError != nullptr) { *outError = "Could not open save file for writing."; }
-		return false;
+		WriteWorldInt3(w, v);
 	}
 
+	const std::string slotPath = MakeSlotFilePath(savesDir, slotIndex);
 	const std::vector<uint8_t> &bytes = w.getData();
-	ofs.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-	if (!ofs.good())
+	if (!WriteFileAtomically(slotPath, bytes.data(), bytes.size()))
 	{
 		if (outError != nullptr) { *outError = "Failed while writing save file."; }
 		return false;
 	}
-	ofs.close();
 
 	if (!WriteNamesDat(savesDir, slotIndex, slotName))
 	{
@@ -1342,21 +1603,17 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 	}
 
 	const uint32_t itemCount = r.readUInt32();
-	std::vector<ItemInstance> items;
+	std::vector<ParsedItemInstance> parsedItems;
 	if (itemCount > 512u)
 	{
 		r.setFailed();
 	}
 	else
 	{
-		items.reserve(itemCount);
+		parsedItems.reserve(itemCount);
 		for (uint32_t i = 0; i < itemCount; i++)
 		{
-			ItemInstance item = ReadItemInstance(r, version);
-			if (item.isValid())
-			{
-				items.emplace_back(item);
-			}
+			parsedItems.emplace_back(ReadParsedItemInstance(r, version));
 		}
 	}
 
@@ -1381,16 +1638,18 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 	const int selectedSpellIndex = r.readInt32();
 	const int selectedPotionSlot = r.readInt32();
 
-	RepairJob repairJobs[Player::RepairJobCount];
+	struct ParsedRepairJob
+	{
+		bool taken = false;
+		uint32_t readyAtMinute = 0;
+		ParsedItemInstance item;
+	};
+	ParsedRepairJob parsedRepairJobs[Player::RepairJobCount];
 	for (int i = 0; i < Player::RepairJobCount; i++)
 	{
-		repairJobs[i].taken = r.readBool();
-		repairJobs[i].readyAtMinute = r.readUInt32();
-		repairJobs[i].item = ReadItemInstance(r, version);
-		if (!repairJobs[i].item.isValid())
-		{
-			repairJobs[i].taken = false;
-		}
+		parsedRepairJobs[i].taken = r.readBool();
+		parsedRepairJobs[i].readyAtMinute = r.readUInt32();
+		parsedRepairJobs[i].item = ReadParsedItemInstance(r, version);
 	}
 
 	const int blessing = r.readInt32();
@@ -1506,6 +1765,10 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 			const std::string interiorDisplayName = r.readString();
 			const bool hasDoorOffset = r.readBool();
 			const uint16_t doorOffset = r.readUInt16();
+			if (mifName.empty())
+			{
+				r.setFailed();
+			}
 			interiorGenInfo.initPrefab(
 				mifName,
 				prefabInteriorType,
@@ -1513,16 +1776,27 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 				interiorDisplayName,
 				hasDoorOffset ? std::optional<uint16_t>(doorOffset) : std::nullopt);
 		}
-		else
+		else if (genType == MapGenerationInteriorType::Dungeon)
 		{
 			LocationDungeonDefinition dungeonDef;
 			const uint32_t seed = r.readUInt32();
 			const int widthChunks = r.readInt32();
 			const int heightChunks = r.readInt32();
 			const bool isArtifactDungeon = r.readBool();
-			dungeonDef.init(seed, widthChunks, heightChunks);
-			interiorGenInfo.initDungeon(dungeonDef, isArtifactDungeon);
-			interiorGenInfo.interiorType = outerInteriorType;
+			if ((widthChunks < 1) || (widthChunks > 16) || (heightChunks < 1) || (heightChunks > 16))
+			{
+				r.setFailed();
+			}
+			else
+			{
+				dungeonDef.init(seed, widthChunks, heightChunks);
+				interiorGenInfo.initDungeon(dungeonDef, isArtifactDungeon);
+				interiorGenInfo.interiorType = outerInteriorType;
+			}
+		}
+		else
+		{
+			r.setFailed();
 		}
 	}
 
@@ -1658,6 +1932,12 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 			rec.key.locationIndex = r.readInt32();
 			rec.key.isFinalDungeon = r.readBool();
 			rec.key.levelIndex = r.readInt32();
+			if (version >= 7)
+			{
+				rec.key.mapType = static_cast<MapType>(r.readInt32());
+				rec.key.interiorType = static_cast<ArenaInteriorType>(r.readInt32());
+				rec.key.interiorIdentityHash = r.readUInt32();
+			}
 			auto readVoxelList = [&r](std::vector<WorldInt3> &list)
 			{
 				const uint32_t n = r.readUInt32();
@@ -1677,6 +1957,12 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 			if (version >= 6)
 			{
 				readVoxelList(rec.removedGroundEntities);
+			}
+			if (version >= 7)
+			{
+				readVoxelList(rec.createdWalls);
+				readVoxelList(rec.createdFloors);
+				readVoxelList(rec.destroyedFloors);
 			}
 
 			if (version >= 3)
@@ -1731,11 +2017,27 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		}
 	}
 
-	std::vector<ShopVisitStock> loadedShopVisits;
+	struct ParsedShopStockEntry
+	{
+		ItemDefinitionID id = -1;
+		bool hasCustomDef = false;
+		ItemDefinition customDef;
+	};
+	struct ParsedShopVisitStock
+	{
+		uint32_t citySeed = 0;
+		uint16_t door = 0;
+		bool gearReady = false;
+		bool guildReady = false;
+		std::vector<ParsedShopStockEntry> weapons;
+		std::vector<ParsedShopStockEntry> armors;
+		std::vector<ParsedShopStockEntry> guild;
+	};
+
+	std::vector<ParsedShopVisitStock> parsedShopVisits;
 	if (version >= 3)
 	{
-		ItemLibrary &itemLibrary = ItemLibrary::getInstance();
-		auto readStockList = [&r, &itemLibrary](std::vector<ItemDefinitionID> &outIds)
+		auto readStockList = [&r](std::vector<ParsedShopStockEntry> &outEntries)
 		{
 			const uint32_t count = r.readUInt32();
 			if (count > 512u)
@@ -1743,23 +2045,17 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 				r.setFailed();
 				return;
 			}
-			outIds.reserve(count);
+			outEntries.reserve(count);
 			for (uint32_t k = 0; k < count; k++)
 			{
-				ItemDefinitionID id = r.readInt32();
-				const bool hasCustomDef = r.readBool();
-				if (hasCustomDef)
+				ParsedShopStockEntry entry;
+				entry.id = r.readInt32();
+				entry.hasCustomDef = r.readBool();
+				if (entry.hasCustomDef)
 				{
-					const ItemDefinition customDef = ReadItemDefinition(r);
-					if (r.ok())
-					{
-						id = itemLibrary.findOrAddDefinition(customDef);
-					}
+					entry.customDef = ReadItemDefinition(r);
 				}
-				if ((id >= 0) && (id < itemLibrary.getCount()))
-				{
-					outIds.emplace_back(id);
-				}
+				outEntries.emplace_back(std::move(entry));
 			}
 		};
 
@@ -1770,10 +2066,10 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		}
 		else
 		{
-			loadedShopVisits.reserve(shopVisitCount);
+			parsedShopVisits.reserve(shopVisitCount);
 			for (uint32_t si = 0; si < shopVisitCount; si++)
 			{
-				ShopVisitStock visit;
+				ParsedShopVisitStock visit;
 				visit.citySeed = r.readUInt32();
 				visit.door = r.readUInt16();
 				visit.gearReady = r.readBool();
@@ -1781,12 +2077,30 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 				readStockList(visit.weapons);
 				readStockList(visit.armors);
 				readStockList(visit.guild);
-				loadedShopVisits.emplace_back(std::move(visit));
+				parsedShopVisits.emplace_back(std::move(visit));
 			}
 		}
 	}
 
-	if (!r.ok())
+	std::vector<WorldInt3> loadedFailedLockpicks;
+	if (version >= 7)
+	{
+		const uint32_t failedLockCount = r.readUInt32();
+		if (failedLockCount > 64u)
+		{
+			r.setFailed();
+		}
+		else
+		{
+			loadedFailedLockpicks.reserve(failedLockCount);
+			for (uint32_t i = 0; i < failedLockCount; i++)
+			{
+				loadedFailedLockpicks.emplace_back(ReadWorldInt3(r));
+			}
+		}
+	}
+
+	if (!r.ok() || !r.atEnd())
 	{
 		if (outError != nullptr) { *outError = "Saved game file is truncated or invalid."; }
 		return false;
@@ -1797,6 +2111,50 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		if (outError != nullptr) { *outError = "Invalid player name in save file."; }
 		return false;
 	}
+
+	if ((portraitID < 0) || (portraitID >= 10))
+	{
+		if (outError != nullptr) { *outError = "Invalid character portrait in save file."; }
+		return false;
+	}
+
+	if (!std::isfinite(feetPos.x) || !std::isfinite(feetPos.y) || !std::isfinite(feetPos.z) ||
+		!std::isfinite(angleX) || !std::isfinite(angleY) ||
+		!std::isfinite(maxHealth) || !std::isfinite(currentHealth) || (maxHealth <= 0.0) ||
+		!std::isfinite(maxStamina) || !std::isfinite(currentStamina) || (maxStamina <= 0.0) ||
+		!std::isfinite(maxSpellPoints) || !std::isfinite(currentSpellPoints) || (maxSpellPoints < 0.0) ||
+		!std::isfinite(rentedRoomSeconds) || (rentedRoomSeconds < 0.0))
+	{
+		if (outError != nullptr) { *outError = "Invalid numeric player state in save file."; }
+		return false;
+	}
+
+	if ((year < 1) || (month < 0) || (month >= ArenaDateUtils::MONTHS_PER_YEAR) ||
+		(day < 0) || (day >= ArenaDateUtils::DAYS_PER_MONTH) ||
+		(hours < 0) || (hours >= 24) || (minutes < 0) || (minutes >= 60) ||
+		(seconds < 0) || (seconds >= 60) ||
+		!std::isfinite(fracSecond) || (fracSecond < 0.0) || (fracSecond >= 1.0))
+	{
+		if (outError != nullptr) { *outError = "Invalid date or time in save file."; }
+		return false;
+	}
+
+	for (int i = 0; i < GameState::WORLD_MAP_WEATHER_QUADRANT_COUNT; i++)
+	{
+		if (!IsValidWeatherType(worldMapWeathers[i]))
+		{
+			if (outError != nullptr) { *outError = "Invalid weather state in save file."; }
+			return false;
+		}
+	}
+
+	const Degrees clampedAngleY = std::clamp(angleY, -89.9, 89.9);
+	const double safeCurrentHealth = std::clamp(currentHealth, 0.0, maxHealth);
+	const double safeCurrentStamina = std::clamp(currentStamina, 0.0, maxStamina);
+	const double safeCurrentSpellPoints = std::clamp(currentSpellPoints, 0.0, maxSpellPoints);
+	const int safeLevel = std::max(1, level);
+	const int safeExperience = std::max(0, experience);
+	const int safeGold = std::max(0, gold);
 
 	const CharacterRaceLibrary &raceLibrary = CharacterRaceLibrary::getInstance();
 	if ((raceDefID < 0) || (raceDefID >= raceLibrary.getDefinitionCount()))
@@ -1812,7 +2170,7 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		return false;
 	}
 
-	// Build MapDefinition before mutating live GameState so failures leave current game intact.
+	// Build MapDefinition before mutating live GameState or ItemLibrary so failures leave current game intact.
 	const ProvinceLibrary &provinceLibrary = ProvinceLibrary::getInstance();
 	if ((provinceDefID < 0) || (provinceDefID >= provinceLibrary.getProvinceCount()))
 	{
@@ -1880,10 +2238,76 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		return false;
 	}
 
-	// Now commit all loaded state to GameState & Player.
+	// All validation & map rebuilding succeeded: now resolve custom ItemDefinitions into ItemLibrary.
+	ItemLibrary &itemLibrary = ItemLibrary::getInstance();
+	std::vector<ItemInstance> items;
+	items.reserve(parsedItems.size());
+	int resolvedSelectedPotionSlot = -1;
+	for (size_t i = 0; i < parsedItems.size(); i++)
+	{
+		const ItemInstance item = ResolveParsedItemInstance(parsedItems[i], itemLibrary);
+		if (item.isValid())
+		{
+			if (static_cast<int>(i) == selectedPotionSlot)
+			{
+				const ItemDefinition &def = itemLibrary.getDefinition(item.defID);
+				if (def.type == ItemType::Consumable)
+				{
+					resolvedSelectedPotionSlot = static_cast<int>(items.size());
+				}
+			}
+			items.emplace_back(item);
+		}
+	}
+
+	RepairJob repairJobs[Player::RepairJobCount];
+	for (int i = 0; i < Player::RepairJobCount; i++)
+	{
+		repairJobs[i].taken = parsedRepairJobs[i].taken;
+		repairJobs[i].readyAtMinute = parsedRepairJobs[i].readyAtMinute;
+		repairJobs[i].item = ResolveParsedItemInstance(parsedRepairJobs[i].item, itemLibrary);
+		if (!repairJobs[i].item.isValid())
+		{
+			repairJobs[i].taken = false;
+		}
+	}
+
+	std::vector<ShopVisitStock> loadedShopVisits;
+	loadedShopVisits.reserve(parsedShopVisits.size());
+	auto resolveStockList = [&itemLibrary](const std::vector<ParsedShopStockEntry> &entries, std::vector<ItemDefinitionID> &outIds)
+	{
+		outIds.reserve(entries.size());
+		for (const ParsedShopStockEntry &entry : entries)
+		{
+			ItemDefinitionID id = entry.id;
+			if (entry.hasCustomDef)
+			{
+				id = itemLibrary.findOrAddDefinition(entry.customDef);
+			}
+			if ((id >= 0) && (id < itemLibrary.getCount()))
+			{
+				outIds.emplace_back(id);
+			}
+		}
+	};
+	for (const ParsedShopVisitStock &parsedVisit : parsedShopVisits)
+	{
+		ShopVisitStock visit;
+		visit.citySeed = parsedVisit.citySeed;
+		visit.door = parsedVisit.door;
+		visit.gearReady = parsedVisit.gearReady;
+		visit.guildReady = parsedVisit.guildReady;
+		resolveStockList(parsedVisit.weapons, visit.weapons);
+		resolveStockList(parsedVisit.armors, visit.armors);
+		resolveStockList(parsedVisit.guild, visit.guild);
+		loadedShopVisits.emplace_back(std::move(visit));
+	}
+
+	// Now commit all loaded state to GameState, DialogueManager & Player.
 	GameState &gameState = game.gameState;
 	gameState.clearSession();
 	gameState.init(game.arenaRandom);
+	game.dialogueManager.clearSession();
 
 	const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 	PrimaryAttributes attrs;
@@ -1891,24 +2315,24 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 	Span<PrimaryAttribute> attrSpan = attrs.getView();
 	for (int i = 0; i < PrimaryAttributes::COUNT; i++)
 	{
-		attrSpan[i].maxValue = attrMaxValues[i];
+		attrSpan[i].maxValue = std::clamp(attrMaxValues[i], 1, 100);
 	}
 
 	Player &p = game.player;
 	p.init(displayName, male, raceDefID, charClassDefID, portraitID, attrs,
-		static_cast<int>(maxHealth), static_cast<int>(maxStamina), static_cast<int>(maxSpellPoints), gold,
+		static_cast<int>(maxHealth), static_cast<int>(maxStamina), static_cast<int>(maxSpellPoints), safeGold,
 		game.options.getMisc_GhostMode(), exeData, game.physicsSystem);
 
 	p.firstName = firstName;
 	p.maxHealth = maxHealth;
-	p.currentHealth = currentHealth;
+	p.currentHealth = safeCurrentHealth;
 	p.maxStamina = maxStamina;
-	p.currentStamina = currentStamina;
+	p.currentStamina = safeCurrentStamina;
 	p.maxSpellPoints = maxSpellPoints;
-	p.currentSpellPoints = currentSpellPoints;
-	p.level = level;
-	p.experience = experience;
-	p.gold = gold;
+	p.currentSpellPoints = safeCurrentSpellPoints;
+	p.level = safeLevel;
+	p.experience = safeExperience;
+	p.gold = safeGold;
 	p.effectsState = effectsState;
 	for (int i = 0; i < ArenaItemUtils::DoorKeyCount; i++)
 	{
@@ -1920,6 +2344,31 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 	{
 		p.inventory.insertCopy(item);
 	}
+
+	// Recompute gearAttributeBonus for v1-v2 saves that did not serialize it, preventing negative attribute drift on unequip.
+	if (version < 3)
+	{
+		std::fill(std::begin(p.effectsState.gearAttributeBonus), std::end(p.effectsState.gearAttributeBonus), 0);
+		for (int i = 0; i < p.inventory.getTotalSlotCount(); i++)
+		{
+			const ItemInstance &slot = p.inventory.getSlot(i);
+			if (!slot.isValid() || !slot.isEquipped || (slot.enchantmentBonusApplied <= 0))
+			{
+				continue;
+			}
+			const ItemDefinition &def = itemLibrary.getDefinition(slot.defID);
+			int attrIndex = -1;
+			if ((def.type == ItemType::Accessory) && def.accessory.isAttributeEnhancing()) { attrIndex = def.accessory.attributeID; }
+			else if (def.type == ItemType::Armor) { attrIndex = def.armor.enchantAttribute; }
+			else if (def.type == ItemType::Shield) { attrIndex = def.shield.enchantAttribute; }
+			else if (def.type == ItemType::Weapon) { attrIndex = def.weapon.enchantAttribute; }
+			if ((attrIndex >= 0) && (attrIndex < PrimaryAttributes::COUNT))
+			{
+				p.effectsState.gearAttributeBonus[attrIndex] += slot.enchantmentBonusApplied;
+			}
+		}
+	}
+
 	p.setWeaponAnimationFromItem(p.getEquippedWeaponItemDefID());
 
 	for (int i = 0; i < Player::StandardSpellCount; i++)
@@ -1933,16 +2382,13 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 		p.customSpellKnown[i] = customSpellKnown[i];
 		p.customSpells[i] = customSpells[i];
 	}
-	p.selectedSpellIndex = selectedSpellIndex;
-	if ((selectedPotionSlot >= 0) && (selectedPotionSlot < p.inventory.getTotalSlotCount()) &&
-		p.inventory.getSlot(selectedPotionSlot).isValid())
-	{
-		p.selectedPotionSlot = selectedPotionSlot;
-	}
-	else
-	{
-		p.selectedPotionSlot = -1;
-	}
+
+	const bool validStandardSpell = (selectedSpellIndex >= 0) && (selectedSpellIndex < Player::StandardSpellCount) && p.knownSpells[selectedSpellIndex];
+	const bool validCustomSpell = (selectedSpellIndex >= Player::StandardSpellCount) &&
+		(selectedSpellIndex < (Player::StandardSpellCount + Player::CustomSpellCount)) &&
+		p.customSpellKnown[selectedSpellIndex - Player::StandardSpellCount];
+	p.selectedSpellIndex = (validStandardSpell || validCustomSpell) ? selectedSpellIndex : -1;
+	p.selectedPotionSlot = resolvedSelectedPotionSlot;
 	for (int i = 0; i < Player::RepairJobCount; i++)
 	{
 		p.repairJobs[i] = repairJobs[i];
@@ -2028,13 +2474,14 @@ bool SaveManager::loadSlot(Game &game, int slotIndex, std::string *outError)
 	pending.activeLevelIndex = activeLevelIndex;
 	pending.playerFeetPosition = feetPos;
 	pending.playerAngleX = angleX;
-	pending.playerAngleY = angleY;
+	pending.playerAngleY = clampedAngleY;
 	pending.hasPrevMapReturn = hasPrevReturn;
 	pending.prevMapType = prevMapType;
 	pending.prevMapReturnCoord = prevMapReturnCoord;
 	pending.automapDirections = std::move(automapDirs);
 	pending.automapNotes = std::move(automapNotes);
 	pending.fogChunks = std::move(fogChunks);
+	pending.failedLockpickVoxels = std::move(loadedFailedLockpicks);
 
 	const ArenaInteriorType loadedInteriorType = (activeMapType == MapType::Interior) ? mapDef.getSubDefinition().interior.interiorType : static_cast<ArenaInteriorType>(-1);
 	const bool loadedIsFinalDungeon = (activeMapType == MapType::Interior) && mapDef.getSubDefinition().interior.isFinalDungeon;

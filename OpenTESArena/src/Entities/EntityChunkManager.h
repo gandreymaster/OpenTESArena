@@ -110,6 +110,8 @@ struct EntityEnemyBehaviorState
 	bool peaceful; // 2AA1:07A4. Actor flag 4000h: a quest target that gave up no longer fights.
 	bool dormantFlat; // 25CA:0271. Quest flat standing still until the player comes within 320h.
 	int carriedKeyID; // 25CA:0233. Key from a '+' trigger on the flat's square, dropped on corpse loot.
+	bool hasCarriedKeyVoxel;
+	WorldInt3 carriedKeyVoxel;
 
 	EntityEnemyBehaviorState();
 };

@@ -10167,6 +10167,7 @@ static void TakeSquareKeyForWakingFlat(Game &game, EntityInstanceID entityInstID
 	}
 
 	int takenKeyID = -1;
+	WorldInt3 takenKeyWorldVoxel = WorldInt3::Zero;
 	for (const int y : { 1, 0 })
 	{
 		VoxelTriggerDefID triggerDefID;
@@ -10177,8 +10178,8 @@ static void TakeSquareKeyForWakingFlat(Game &game, EntityInstanceID entityInstID
 			{
 				takenKeyID = triggerDef.key.keyID;
 				const VoxelInt3 keyVoxel(squareCoord.voxel.x, y, squareCoord.voxel.y);
+				takenKeyWorldVoxel = VoxelUtils::coordToWorldVoxel(CoordInt3(squareCoord.chunk, keyVoxel));
 				voxelChunk->triggerDefIndices.erase(keyVoxel);
-				game.gameState.recordActiveLevelRemovedKey(CoordInt3(squareCoord.chunk, keyVoxel));
 				break;
 			}
 		}
@@ -10190,6 +10191,8 @@ static void TakeSquareKeyForWakingFlat(Game &game, EntityInstanceID entityInstID
 	}
 
 	behaviorState.enemy.carriedKeyID = takenKeyID;
+	behaviorState.enemy.hasCarriedKeyVoxel = true;
+	behaviorState.enemy.carriedKeyVoxel = takenKeyWorldVoxel;
 	DebugLogFormat("Quest flat entity %d took '+' key %d from square (%d, %d).", entityInstID, takenKeyID, square.x, square.y);
 
 	// Remove any key entity sitting on the same square so the key isn't duplicated.
@@ -12120,8 +12123,18 @@ void GameWorldUI::clearSessionState()
 	gRepairDeal = RepairDeal();
 	questFlatEntityID = -1;
 	questFlatKind = 0;
+	questPersonEntityID = -1;
+	questPersonSlot = -1;
+	questPrisonerName.clear();
+	questGuardFallbackSlot = -1;
+	questDormantFlats.clear();
+	questNearbyMessageShown = false;
 
 	GameWorldUiState &state = GameWorldUI::state;
+	if (state.game != nullptr)
+	{
+		state.game->dialogueManager.clearSession();
+	}
 	state.initInfo.textPopUpMessage.clear();
 	state.triggerTextRemainingSeconds = 0.0;
 	state.actionTextRemainingSeconds = 0.0;

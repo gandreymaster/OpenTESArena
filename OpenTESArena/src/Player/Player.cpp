@@ -1869,6 +1869,131 @@ void Player::prePhysicsStep(double dt, Game &game)
 		this->setPhysicsVelocity(Double3::Zero);
 	}
 
+	// Auto step-up onto walkable raised platforms / niches / stairsteps without requiring a jump.
+	if ((this->movementType == PlayerMovementType::Default) &&
+		!this->effectsState.isLevitating() &&
+		this->groundState.recentlyOnGround &&
+		!this->groundState.isSwimming &&
+		!this->vehicleState.isInVehicle() &&
+		game.canPlayerMoveAndTurn())
+	{
+		Double3 velocity = this->getPhysicsVelocity();
+		const Double2 velocityXZ = velocity.getXZ();
+		const double speedXZ = velocityXZ.length();
+		if ((speedXZ > 0.05) && (velocity.y <= 0.15))
+		{
+			const GameState &gameState = game.gameState;
+			const double ceilingScale = gameState.getActiveCeilingScale();
+			const MapType activeMapType = gameState.getActiveMapType();
+			const VoxelChunkManager &voxelChunkManager = game.sceneManager.voxelChunkManager;
+			const CollisionChunkManager &collisionChunkManager = game.sceneManager.collisionChunkManager;
+
+			const WorldDouble3 feetPosition = this->getFeetPosition();
+			const double feetY = feetPosition.y;
+			const double maxAutoStepHeight = std::max(0.55, 0.50 * ceilingScale);
+			const Double2 moveDirXZ = velocityXZ / speedXZ;
+			const Double2 perpXZ(-moveDirXZ.y, moveDirXZ.x);
+			const double probeDist = PlayerConstants::COLLIDER_RADIUS + std::max(speedXZ * dt, 0.06);
+
+			const Double2 probePointsXZ[3] =
+			{
+				Double2(feetPosition.x, feetPosition.z) + (moveDirXZ * probeDist),
+				Double2(feetPosition.x, feetPosition.z) + (moveDirXZ * probeDist) + (perpXZ * 0.06),
+				Double2(feetPosition.x, feetPosition.z) + (moveDirXZ * probeDist) - (perpXZ * 0.06)
+			};
+
+			auto isHeadClearAt = [&collisionChunkManager, ceilingScale, activeMapType](double worldX, double worldZ, double candidateFeetY) -> bool
+			{
+				const double headTopY = candidateFeetY + PlayerConstants::TOP_OF_HEAD_HEIGHT;
+				const WorldInt3 headWorldVoxel = VoxelUtils::pointToVoxel(WorldDouble3(worldX, headTopY, worldZ), ceilingScale);
+				const CoordInt3 headVoxelCoord = VoxelUtils::worldVoxelToCoord(headWorldVoxel);
+				const CollisionChunk *collisionChunk = collisionChunkManager.findChunkAtPosition(headVoxelCoord.chunk);
+				if (collisionChunk == nullptr)
+				{
+					return false;
+				}
+
+				if (headVoxelCoord.voxel.y >= 2)
+				{
+					if (!collisionChunk->isValidVoxel(headVoxelCoord.voxel.x, headVoxelCoord.voxel.y, headVoxelCoord.voxel.z))
+					{
+						return activeMapType != MapType::Interior;
+					}
+
+					if (collisionChunk->enabledColliders.get(headVoxelCoord.voxel.x, headVoxelCoord.voxel.y, headVoxelCoord.voxel.z))
+					{
+						return false;
+					}
+				}
+
+				if ((activeMapType == MapType::Interior) && (headTopY > (2.0 * ceilingScale) - 0.01))
+				{
+					if (collisionChunk->isValidVoxel(headVoxelCoord.voxel.x, 2, headVoxelCoord.voxel.z) &&
+						collisionChunk->enabledColliders.get(headVoxelCoord.voxel.x, 2, headVoxelCoord.voxel.z))
+					{
+						return false;
+					}
+				}
+
+				return true;
+			};
+
+			double chosenTargetFeetY = -1.0;
+			for (int probeIdx = 0; probeIdx < 3; probeIdx++)
+			{
+				const Double2 probeXZ = probePointsXZ[probeIdx];
+				const CoordDouble2 probeCoordXZ = VoxelUtils::worldPointToCoord(probeXZ);
+				const VoxelChunk *voxelChunk = voxelChunkManager.findChunkAtPosition(probeCoordXZ.chunk);
+				if (voxelChunk == nullptr)
+				{
+					continue;
+				}
+
+				const VoxelInt2 probeVoxelXZ = VoxelUtils::pointToVoxel(probeCoordXZ.point);
+				if (!voxelChunk->isValidVoxel(probeVoxelXZ.x, 1, probeVoxelXZ.y))
+				{
+					continue;
+				}
+
+				const VoxelShapeDefID shapeDefID = voxelChunk->shapeDefIDs.get(probeVoxelXZ.x, 1, probeVoxelXZ.y);
+				const VoxelShapeDefinition &shapeDef = voxelChunk->shapeDefs[shapeDefID];
+				if (!shapeDef.isElevatedPlatform || (shapeDef.type != VoxelShapeType::Box))
+				{
+					continue;
+				}
+
+				const VoxelBoxShapeDefinition &boxShape = shapeDef.box;
+				const double boxBottomY = ceilingScale + MeshUtils::getScaledVertexY(boxShape.yOffset, shapeDef.scaleType, ceilingScale);
+				const double boxTopY = ceilingScale + MeshUtils::getScaledVertexY(boxShape.yOffset + boxShape.height, shapeDef.scaleType, ceilingScale);
+				const double rise = boxTopY - feetY;
+				if ((boxBottomY > (feetY + 0.15)) || (rise <= 0.005) || (rise > maxAutoStepHeight))
+				{
+					continue;
+				}
+
+				const double candidateFeetY = boxTopY + 0.01;
+				if (isHeadClearAt(feetPosition.x, feetPosition.z, candidateFeetY) &&
+					isHeadClearAt(probeXZ.x, probeXZ.y, candidateFeetY))
+				{
+					chosenTargetFeetY = candidateFeetY;
+					break;
+				}
+			}
+
+			if (chosenTargetFeetY > feetY)
+			{
+				this->setPhysicsPositionRelativeToFeet(WorldDouble3(feetPosition.x, chosenTargetFeetY, feetPosition.z));
+				if (velocity.y < 0.0)
+				{
+					velocity.y = 0.0;
+					this->setPhysicsVelocity(velocity);
+				}
+				this->groundState.onGround = true;
+				this->groundState.recentlyOnGround = true;
+			}
+		}
+	}
+
 	// @todo: disabling ExtendedUpdate() fixes the "drift" on level start, not sure if we'll ever need
 	// CharacterVirtual. Keeping around until stairstepping is figured out.
 	/*const JPH::PhysicsSystem &physicsSystem = game.physicsSystem;

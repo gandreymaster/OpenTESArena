@@ -1553,6 +1553,11 @@ void GameWorldUiController::onEnemyCorpseInteracted(Game &game, EntityInstanceID
 			// 25CA:0233 / 292B:07FB (talk.rs:1302): a waking flat took a '+' key from its square; looting its corpse gives the key.
 			const int keyID = behaviorState.enemy.carriedKeyID;
 			behaviorState.enemy.carriedKeyID = -1;
+			if (behaviorState.enemy.hasCarriedKeyVoxel)
+			{
+				game.gameState.recordActiveLevelRemovedKey(VoxelUtils::worldVoxelToCoord(behaviorState.enemy.carriedKeyVoxel));
+				behaviorState.enemy.hasCarriedKeyVoxel = false;
+			}
 			game.player.addToKeyInventory(keyID);
 			const ExeData &exeData = BinaryAssetLibrary::getInstance().getExeData();
 			GameWorldUiController::onKeyPickedUp(game, keyID, exeData, []() { });

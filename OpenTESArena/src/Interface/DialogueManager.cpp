@@ -163,6 +163,13 @@ void DialogueManager::endDialogue()
 	this->activeQuestRecord = nullptr;
 }
 
+void DialogueManager::clearSession()
+{
+	this->endDialogue();
+	this->questNearbyMonsterName.clear();
+	this->questPrisonerName.clear();
+}
+
 const EntityInstance &DialogueManager::getEntityInstance() const
 {
 	const EntityChunkManager &entityChunkManager = this->game->sceneManager.entityChunkManager;

@@ -135,6 +135,157 @@ namespace
 		state.game->uiManager.setTextBoxText(textBoxID, shown.c_str());
 	}
 
+	std::string TrimSlotName(const std::string &raw)
+	{
+		size_t start = 0;
+		while ((start < raw.size()) && ((raw[start] == ' ') || (raw[start] == '\t')))
+		{
+			start++;
+		}
+		size_t end = raw.size();
+		while ((end > start) && ((raw[end - 1] == ' ') || (raw[end - 1] == '\t')))
+		{
+			end--;
+		}
+		return raw.substr(start, end - start);
+	}
+
+	void CommitSaveSlot(Game &g, int targetSlot, const std::string &finalName)
+	{
+		std::string errorMsg;
+		if (!SaveManager::saveSlot(g, targetSlot, finalName, &errorMsg))
+		{
+			ShowLoadSavePopUp(errorMsg.empty() ? std::string("Could not save game.") : errorMsg);
+			return;
+		}
+
+		RefreshSlotEntries(g);
+		ShowLoadSavePopUp("Game saved.", [&g]()
+		{
+			g.setNextContext(GameWorldUI::ContextName);
+		});
+	}
+
+	void ShowOverwriteConfirmPopUp(const std::string &slotName, const std::function<void()> &onConfirm)
+	{
+		LoadSaveUiState &state = LoadSaveUI::state;
+		Game &game = *state.game;
+		UiManager &uiManager = game.uiManager;
+		InputManager &inputManager = game.inputManager;
+		TextureManager &textureManager = game.textureManager;
+		Renderer &renderer = game.renderer;
+
+		uiManager.clearContextElements(state.popUpContextInstID, inputManager, renderer);
+		uiManager.setContextEnabled(state.popUpContextInstID, true);
+
+		const std::string prompt = String::distributeNewlines(
+			String::format("Overwrite existing save \"%s\"?", slotName.c_str()), 38);
+
+		const int centerX = ArenaRenderUtils::SCREEN_WIDTH / 2;
+		const int centerY = ArenaRenderUtils::SCREEN_HEIGHT / 2;
+
+		UiElementInitInfo promptElemInit;
+		promptElemInit.name = "LoadSaveConfirmTextBox";
+		promptElemInit.position = Int2(centerX, centerY - 12);
+		promptElemInit.pivotType = UiPivotType::Middle;
+		promptElemInit.drawOrder = 2;
+
+		UiTextBoxInitInfo promptTextInit;
+		promptTextInit.text = prompt;
+		promptTextInit.fontName = ArenaFontName::Arena;
+		promptTextInit.defaultColor = Color(231, 215, 0);
+		promptTextInit.alignment = TextAlignment::MiddleCenter;
+		promptTextInit.lineSpacing = 1;
+		const UiElementInstanceID promptElemID = uiManager.createTextBox(promptElemInit, promptTextInit, state.popUpContextInstID, renderer);
+		const Rect promptRect = uiManager.getTransformGlobalRect(promptElemID);
+
+		const int boxW = std::max(promptRect.width + 20, 140);
+		const int boxH = promptRect.height + 36;
+		UiElementInitInfo bgElemInit;
+		bgElemInit.name = "LoadSaveConfirmBg";
+		bgElemInit.position = Int2(centerX, centerY);
+		bgElemInit.pivotType = UiPivotType::Middle;
+		bgElemInit.drawOrder = 0;
+		const UiTextureID bgTexID = uiManager.getOrAddTexture(UiTexturePatternType::Dark, boxW, boxH, textureManager, renderer);
+		uiManager.createImage(bgElemInit, bgTexID, state.popUpContextInstID, renderer);
+
+		auto closePopUp = []()
+		{
+			LoadSaveUiState &st = LoadSaveUI::state;
+			st.game->uiManager.setContextEnabled(st.popUpContextInstID, false);
+		};
+
+		auto doConfirm = [closePopUp, onConfirm]()
+		{
+			closePopUp();
+			if (onConfirm)
+			{
+				onConfirm();
+			}
+		};
+
+		const int btnY = centerY + (boxH / 2) - 12;
+		const int btnW = 46;
+		const int btnH = 14;
+		const int yesX = centerX - 30;
+		const int noX = centerX + 30;
+		const UiTextureID btnTexID = uiManager.getOrAddTexture(UiTexturePatternType::Dark, btnW, btnH, textureManager, renderer);
+
+		auto addChoiceButton = [&](const char *namePrefix, const char *label, int x, const std::function<void()> &cb)
+		{
+			UiElementInitInfo btnImgInit;
+			btnImgInit.name = std::string(namePrefix) + "Bg";
+			btnImgInit.position = Int2(x, btnY);
+			btnImgInit.pivotType = UiPivotType::Middle;
+			btnImgInit.drawOrder = 1;
+			uiManager.createImage(btnImgInit, btnTexID, state.popUpContextInstID, renderer);
+
+			UiElementInitInfo btnTextInit;
+			btnTextInit.name = std::string(namePrefix) + "Text";
+			btnTextInit.position = Int2(x, btnY);
+			btnTextInit.pivotType = UiPivotType::Middle;
+			btnTextInit.drawOrder = 2;
+
+			UiTextBoxInitInfo tbInit;
+			tbInit.text = label;
+			tbInit.fontName = ArenaFontName::Arena;
+			tbInit.defaultColor = Color(231, 215, 0);
+			tbInit.alignment = TextAlignment::MiddleCenter;
+			uiManager.createTextBox(btnTextInit, tbInit, state.popUpContextInstID, renderer);
+
+			UiElementInitInfo btnInit;
+			btnInit.name = std::string(namePrefix) + "Btn";
+			btnInit.position = Int2(x, btnY);
+			btnInit.sizeType = UiTransformSizeType::Manual;
+			btnInit.size = Int2(btnW, btnH);
+			btnInit.pivotType = UiPivotType::Middle;
+			btnInit.drawOrder = 3;
+
+			UiButtonInitInfo btnDef;
+			btnDef.callback = [cb](MouseButtonType) { cb(); };
+			uiManager.createButton(btnInit, btnDef, state.popUpContextInstID);
+		};
+
+		addChoiceButton("LoadSaveConfirmYes", "YES", yesX, doConfirm);
+		addChoiceButton("LoadSaveConfirmNo", "NO", noX, closePopUp);
+
+		uiManager.addInputActionListener(InputActionName::Accept, [doConfirm](const InputActionCallbackValues &values)
+		{
+			if (values.performed)
+			{
+				doConfirm();
+			}
+		}, ContextName_PopUp, inputManager);
+
+		uiManager.addInputActionListener(InputActionName::Back, [closePopUp](const InputActionCallbackValues &values)
+		{
+			if (values.performed)
+			{
+				closePopUp();
+			}
+		}, ContextName_PopUp, inputManager);
+	}
+
 	void CloseNameInput()
 	{
 		LoadSaveUiState &state = LoadSaveUI::state;
@@ -217,7 +368,7 @@ namespace
 			LoadSaveUiState &st = LoadSaveUI::state;
 			Game &g = *st.game;
 			const int targetSlot = st.editingSlotIndex;
-			std::string finalName = st.editingSlotName;
+			std::string finalName = TrimSlotName(st.editingSlotName);
 			CloseNameInput();
 
 			if (finalName.empty())
@@ -225,18 +376,20 @@ namespace
 				finalName = !g.player.displayName.empty() ? g.player.displayName : String::format("Save %d", targetSlot);
 			}
 
-			std::string errorMsg;
-			if (!SaveManager::saveSlot(g, targetSlot, finalName, &errorMsg))
+			if (SaveManager::hasSaveSlot(g, targetSlot))
 			{
-				ShowLoadSavePopUp(errorMsg.empty() ? std::string("Could not save game.") : errorMsg);
+				const std::vector<std::string> currentNames = SaveManager::readSlotNames(g);
+				const std::string existingLabel = ((targetSlot >= 0) && (targetSlot < static_cast<int>(currentNames.size())) && !currentNames[targetSlot].empty())
+					? currentNames[targetSlot]
+					: String::format("Save %d", targetSlot);
+				ShowOverwriteConfirmPopUp(existingLabel, [&g, targetSlot, finalName]()
+				{
+					CommitSaveSlot(g, targetSlot, finalName);
+				});
 				return;
 			}
 
-			RefreshSlotEntries(g);
-			ShowLoadSavePopUp("Game saved.", [&g]()
-			{
-				g.setNextContext(GameWorldUI::ContextName);
-			});
+			CommitSaveSlot(g, targetSlot, finalName);
 		}, ContextName_NameInput, inputManager);
 
 		uiManager.addTextInputListener([](const std::string_view text)

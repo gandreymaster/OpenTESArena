@@ -460,6 +460,8 @@ EntityEnemyBehaviorState::EntityEnemyBehaviorState()
 	this->peaceful = false;
 	this->dormantFlat = false;
 	this->carriedKeyID = -1;
+	this->hasCarriedKeyVoxel = false;
+	this->carriedKeyVoxel = WorldInt3::Zero;
 }
 
 EntityCitizenBehaviorState::EntityCitizenBehaviorState()
@@ -2597,8 +2599,11 @@ void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, Au
 		if (!deathAnimStateIndex.has_value())
 		{
 			// No death animation.
-			const double ceilingScale = game.gameState.getActiveCeilingScale();
-			game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
+			if (entityInst.hasLevelPlacementVoxel)
+			{
+				const double ceilingScale = game.gameState.getActiveCeilingScale();
+				game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
+			}
 			this->queueEntityDestroy(entityInstID, true);
 			continue;
 		}
@@ -2627,8 +2632,21 @@ void EntityChunkManager::updateDeathStates(JPH::PhysicsSystem &physicsSystem, Au
 				// Entity is now a corpse.
 				combatState.isDying = false;
 				combatState.isDead = true;
-				const double ceilingScale = game.gameState.getActiveCeilingScale();
-				game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
+
+				bool hasCarriedKey = false;
+				if (entityInst.behaviorStateID >= 0)
+				{
+					const EntityBehaviorState &behaviorState = this->behaviorStates.get(entityInst.behaviorStateID);
+					hasCarriedKey = (behaviorState.type == EntityBehaviorStateType::Enemy) && (behaviorState.enemy.carriedKeyID >= 0);
+				}
+
+				const bool hasUnlootedItems = (entityInst.itemInventoryInstID >= 0) &&
+					(this->itemInventories.get(entityInst.itemInventoryInstID).getOccupiedSlotCount() > 0);
+				if (entityInst.hasLevelPlacementVoxel && (!entityLeavesCorpse || (!hasCarriedKey && !hasUnlootedItems)))
+				{
+					const double ceilingScale = game.gameState.getActiveCeilingScale();
+					game.gameState.recordActiveLevelRemovedEntity(this->getEntityRemovalVoxel(entityInst, ceilingScale));
+				}
 
 				if (entityLeavesCorpse)
 				{

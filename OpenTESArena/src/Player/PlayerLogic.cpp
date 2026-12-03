@@ -423,6 +423,7 @@ namespace PlayerLogic
 			}
 
 			WriteVoxelIds(chunk, wallVoxel, shape, texture, shading, traits);
+			game.gameState.recordActiveLevelCreatedWall(CoordInt3(chunk.position, wallVoxel));
 			player.effectsState.wallSpellCharges--;
 			GameWorldUI::setActionText(("Create walls: " + std::to_string(player.effectsState.wallSpellCharges)).c_str());
 			return true;
@@ -458,6 +459,7 @@ namespace PlayerLogic
 				chunk.fadeAnimInsts.emplace_back(std::move(fadeAnimInst));
 			}
 
+			game.gameState.recordActiveLevelDestroyedFloor(CoordInt3(chunk.position, voxel));
 			player.effectsState.floorSpellCharges++;
 			GameWorldUI::setActionText(("Create pits: " + std::to_string(-player.effectsState.floorSpellCharges)).c_str());
 			return true;
@@ -484,6 +486,7 @@ namespace PlayerLogic
 			chunk.chasmDefIndices.erase(chasmIter);
 		}
 
+		game.gameState.recordActiveLevelCreatedFloor(CoordInt3(chunk.position, voxel));
 		player.effectsState.floorSpellCharges--;
 		GameWorldUI::setActionText(("Fill pits: " + std::to_string(player.effectsState.floorSpellCharges)).c_str());
 		return true;
@@ -1086,6 +1089,7 @@ namespace PlayerLogic
 						if (opened)
 						{
 							lockState.isLocked = false;
+							gameState.recordActiveLevelUnlockedLock(CoordInt3(entityChunkPos, entityVoxel));
 							const EntityAnimationDefinition &entityAnimDef = entityDef.animDef;
 							const std::optional<int> unlockedAnimStateIndex = entityAnimDef.findStateIndex(EntityAnimationUtils::STATE_UNLOCKED.c_str());
 							if (unlockedAnimStateIndex.has_value())
@@ -1147,6 +1151,7 @@ namespace PlayerLogic
 								if (isLockpickingSuccessful)
 								{
 									lockState.isLocked = false;
+									gameState.recordActiveLevelUnlockedLock(CoordInt3(entityChunkPos, entityVoxel));
 
 									const EntityAnimationDefinition &entityAnimDef = entityDef.animDef;
 									const std::optional<int> unlockedAnimStateIndex = entityAnimDef.findStateIndex(EntityAnimationUtils::STATE_UNLOCKED.c_str());

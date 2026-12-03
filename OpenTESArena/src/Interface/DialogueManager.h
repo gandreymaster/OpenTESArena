@@ -56,6 +56,7 @@ struct DialogueManager
 
 	void beginDialogue(EntityInstanceID entityInstID);
 	void endDialogue();
+	void clearSession();
 
 	const EntityInstance &getEntityInstance() const;
 	ArenaNpcPersonalityType getEntityPersonalityType() const;

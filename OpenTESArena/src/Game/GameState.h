@@ -160,9 +160,13 @@ struct LevelStateKey
 	int locationIndex;
 	bool isFinalDungeon;
 	int levelIndex;
+	MapType mapType;
+	ArenaInteriorType interiorType;
+	uint32_t interiorIdentityHash;
 
 	LevelStateKey();
 
+	bool isLegacyWildcard() const;
 	bool operator==(const LevelStateKey &other) const;
 };
 
@@ -190,10 +194,13 @@ struct LevelStateRecord
 	LevelStateKey key;
 	std::vector<WorldInt3> triggeredVoxels; // Consumed '~' lore text, solved '^' riddles, unlocked doors.
 	std::vector<WorldInt3> removedKeys;     // Taken '+' key triggers and key entities.
-	std::vector<WorldInt3> unlockedLocks;   // Erased LOCK entries (doors unlocked by key/lockpick/bash/riddle).
-	std::vector<WorldInt3> clearedWalls;    // Walls opened by riddles and converted to air.
+	std::vector<WorldInt3> unlockedLocks;   // Erased LOCK entries (doors & chests unlocked by key/lockpick/bash/riddle/spell).
+	std::vector<WorldInt3> clearedWalls;    // Walls opened by riddles or Passwall and converted to air.
+	std::vector<WorldInt3> createdWalls;    // Walls raised by Create Wall spell.
+	std::vector<WorldInt3> createdFloors;   // Chasms filled by Create Floor spell.
+	std::vector<WorldInt3> destroyedFloors; // Floors opened into pits by Destroy Floor spell.
 	std::vector<WorldInt3> takenQuestItems; // Taken *ITEM 13 / QuestItem flats.
-	std::vector<WorldInt3> removedGroundEntities; // Dead/removed enemies, loot piles, and ground items (not keys/quest flats).
+	std::vector<WorldInt3> removedGroundEntities; // Dead/removed level-placed enemies, chests, loot piles, and ground items.
 	std::vector<SavedFogChunk> fogChunks;   // Automap fogOfWar for this floor.
 	std::vector<AutomapNoteEntry> automapNotes; // Player-authored notes for this floor.
 };
@@ -211,6 +218,7 @@ struct PendingLoadedGameState
 	std::vector<DialogueDirectionsDetailEntry> automapDirections;
 	std::vector<AutomapNoteEntry> automapNotes;
 	std::vector<SavedFogChunk> fogChunks;
+	std::vector<WorldInt3> failedLockpickVoxels;
 
 	PendingLoadedGameState();
 	void clear();
@@ -328,11 +336,14 @@ public:
 	void queuePendingRiddleTrigger(const CoordInt3 &riddleCoord);
 	void clearPendingRiddleTrigger();
 
-	// In-memory level state (STATES) recording for dungeon floors.
+	// In-memory level state (STATES) recording for dungeon floors and maps.
 	void recordActiveLevelTrigger(const CoordInt3 &coord);
 	void recordActiveLevelRemovedKey(const CoordInt3 &coord);
 	void recordActiveLevelUnlockedLock(const CoordInt3 &coord);
 	void recordActiveLevelClearedWall(const CoordInt3 &coord);
+	void recordActiveLevelCreatedWall(const CoordInt3 &coord);
+	void recordActiveLevelCreatedFloor(const CoordInt3 &coord);
+	void recordActiveLevelDestroyedFloor(const CoordInt3 &coord);
 	void recordActiveLevelTakenQuestItem(const WorldInt3 &worldVoxel);
 	void recordActiveLevelRemovedEntity(const WorldInt3 &worldVoxel);
 	void recordPendingDestroyedEntities(Game &game);

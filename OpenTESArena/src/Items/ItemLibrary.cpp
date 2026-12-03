@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "ArenaItemUtils.h"
@@ -308,6 +309,31 @@ ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
 			continue;
 		}
 
+		if (itemDef.isArtifact)
+		{
+			if ((std::strcmp(existing.artifact.flavorText, itemDef.artifact.flavorText) != 0) ||
+				(existing.artifact.provinceCount != itemDef.artifact.provinceCount))
+			{
+				continue;
+			}
+			const int provCount = std::clamp(itemDef.artifact.provinceCount, 0, 8);
+			bool provsMatch = true;
+			for (int pi = 0; pi < provCount; pi++)
+			{
+				if (existing.artifact.provinceDefIDs[pi] != itemDef.artifact.provinceDefIDs[pi])
+				{
+					provsMatch = false;
+					break;
+				}
+			}
+			if (!provsMatch)
+			{
+				continue;
+			}
+		}
+
+		auto sameWeight = [](double a, double b) { return std::abs(a - b) <= 1e-6; };
+
 		bool same = false;
 		switch (itemDef.type)
 		{
@@ -323,6 +349,7 @@ ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
 		case ItemType::Armor:
 			same = (std::strcmp(existing.armor.name, itemDef.armor.name) == 0) &&
 				(existing.armor.typeID == itemDef.armor.typeID) &&
+				sameWeight(existing.armor.weight, itemDef.armor.weight) &&
 				(existing.armor.materialType == itemDef.armor.materialType) &&
 				(existing.armor.armorClass == itemDef.armor.armorClass) &&
 				(existing.armor.basePrice == itemDef.armor.basePrice) &&
@@ -335,10 +362,12 @@ ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
 			same = (std::strcmp(existing.consumable.name, itemDef.consumable.name) == 0) &&
 				(existing.consumable.typeID == itemDef.consumable.typeID) &&
 				(existing.consumable.basePrice == itemDef.consumable.basePrice) &&
+				(std::strcmp(existing.consumable.unidentifiedName, itemDef.consumable.unidentifiedName) == 0) &&
 				(existing.consumable.spellID == itemDef.consumable.spellID);
 			break;
 		case ItemType::Gold:
-			same = (std::strcmp(existing.gold.nameSingular, itemDef.gold.nameSingular) == 0);
+			same = (std::strcmp(existing.gold.nameSingular, itemDef.gold.nameSingular) == 0) &&
+				(std::strcmp(existing.gold.namePlural, itemDef.gold.namePlural) == 0);
 			break;
 		case ItemType::Misc:
 			same = (std::strcmp(existing.misc.name, itemDef.misc.name) == 0) &&
@@ -347,6 +376,7 @@ ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
 		case ItemType::Shield:
 			same = (std::strcmp(existing.shield.name, itemDef.shield.name) == 0) &&
 				(existing.shield.armorTypeID == itemDef.shield.armorTypeID) &&
+				sameWeight(existing.shield.weight, itemDef.shield.weight) &&
 				(existing.shield.armorClass == itemDef.shield.armorClass) &&
 				(existing.shield.basePrice == itemDef.shield.basePrice) &&
 				(existing.shield.conditionCode == itemDef.shield.conditionCode) &&
@@ -358,12 +388,14 @@ ItemDefinitionID ItemLibrary::findOrAddDefinition(const ItemDefinition &itemDef)
 			same = (std::strcmp(existing.trinket.name, itemDef.trinket.name) == 0) &&
 				(existing.trinket.typeID == itemDef.trinket.typeID) &&
 				(existing.trinket.basePrice == itemDef.trinket.basePrice) &&
+				(std::strcmp(existing.trinket.unidentifiedName, itemDef.trinket.unidentifiedName) == 0) &&
 				(existing.trinket.spellID == itemDef.trinket.spellID) &&
 				(existing.trinket.charges == itemDef.trinket.charges);
 			break;
 		case ItemType::Weapon:
 			same = (std::strcmp(existing.weapon.name, itemDef.weapon.name) == 0) &&
 				(existing.weapon.typeID == itemDef.weapon.typeID) &&
+				sameWeight(existing.weapon.weight, itemDef.weapon.weight) &&
 				(existing.weapon.basePrice == itemDef.weapon.basePrice) &&
 				(existing.weapon.damageMin == itemDef.weapon.damageMin) &&
 				(existing.weapon.damageMax == itemDef.weapon.damageMax) &&

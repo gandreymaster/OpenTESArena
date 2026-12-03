@@ -255,6 +255,14 @@ bool Game::init()
 	if (!TryGetArenaAssetsDirectory(allArenaPaths, basePath, &arenaPath, &isFloppyDiskVersion))
 	{
 		DebugLogError("Couldn't find Arena executable in these directories: " + arenaPathsString);
+		const std::string errorMessage =
+			"Could not find The Elder Scrolls: Arena game files (ACD.EXE / A.EXE).\n\n"
+			"Please either:\n"
+			"1. Install the free The Elder Scrolls: Arena on Steam or GOG (detected automatically), OR\n"
+			"2. Copy your ARENA folder contents into:\n"
+			"   " + dataFolderPath + "ARENA\n\n"
+			"See README.txt for details.";
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenTESArena - Arena Files Not Found", errorMessage.c_str(), nullptr);
 		return false;
 	}
 
